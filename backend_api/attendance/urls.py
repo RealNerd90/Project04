@@ -52,8 +52,16 @@ urlpatterns = [
     path("api/mobile/checkout/", mobile_api.mobile_checkout, name="mobile-checkout"),
     path("api/mobile/settings/", mobile_api.mobile_settings_get, name="mobile-settings-get"),
     path("api/mobile/settings/update/", mobile_api.mobile_settings_update, name="mobile-settings-update"),
+    path("api/mobile/admin/settings/", mobile_api.mobile_admin_settings_get, name="mobile-admin-settings-get"),
+    path("api/mobile/admin/settings/update/", mobile_api.mobile_admin_settings_update, name="mobile-admin-settings-update"),
+    path("api/mobile/admin/settings/reset/", mobile_api.mobile_admin_settings_reset, name="mobile-admin-settings-reset"),
+    path("api/mobile/admin/settings/change-password/", mobile_api.mobile_admin_change_password, name="mobile-admin-change-password"),
+    path("api/mobile/admin/settings/sounds/upload/", mobile_api.mobile_admin_sound_upload, name="mobile-admin-sound-upload"),
+    path("api/mobile/admin/settings/sounds/<int:sound_id>/delete/", mobile_api.mobile_admin_sound_delete, name="mobile-admin-sound-delete"),
     path("api/mobile/email/request-change/", mobile_api.mobile_request_email_change, name="mobile-email-request-change"),
     path("api/mobile/email/verify-change/", mobile_api.mobile_verify_email_change, name="mobile-email-verify-change"),
     path("api/mobile/face/recalibrate/", mobile_api.mobile_recalibrate_face, name="mobile-face-recalibrate"),
+    path("api/mobile/user/avatar/", mobile_api.mobile_user_avatar, name="mobile-user-avatar"),
+    path("api/mobile/user/avatar/update/", mobile_api.mobile_user_avatar_update, name="mobile-user-avatar-update"),
 ]
 

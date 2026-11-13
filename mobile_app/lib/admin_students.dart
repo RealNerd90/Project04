@@ -7,6 +7,7 @@ import 'main.dart'; // For ApiConfig
 import 'admin_dashboard.dart';
 import 'admin_geofencing.dart';
 import 'admin_add_student.dart';
+import 'admin_settings.dart';
 
 class AdminStudentsScreen extends StatefulWidget {
   const AdminStudentsScreen({super.key});
@@ -19,6 +20,7 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
   int _currentIndex = 2; // Bottom nav index for Students is 2
   bool _isLoading = true;
   String _errorMessage = '';
+  bool _isMuted = false;
   
   int _totalActive = 0;
   int _checkedInCount = 0;
@@ -209,32 +211,115 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
   Future<void> _editStudent(dynamic student) async {
     final nameController = TextEditingController(text: student['name']);
     final emailController = TextEditingController(text: student['email']);
+    final phoneController = TextEditingController(text: student['phone'] ?? '');
+    final dobController = TextEditingController(text: student['dob'] ?? '');
     
+    String selectedRole = (student['account_role'] ?? '').toString().trim();
+    if (selectedRole.isEmpty || !['Student', 'Employee', 'Teacher'].contains(selectedRole)) {
+      selectedRole = 'Student';
+    }
+    
+    String selectedGender = (student['gender'] ?? '').toString().trim();
+    if (selectedGender.isEmpty || !['Male', 'Female', 'Other'].contains(selectedGender)) {
+      selectedGender = 'Male';
+    }
+
     final bool? confirm = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit Student'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(labelText: 'Name'),
-            ),
-            TextField(
-              controller: emailController,
-              decoration: const InputDecoration(labelText: 'Email'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true), 
-            child: const Text('Save', style: TextStyle(color: Colors.blue)),
-          ),
-        ],
-      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Text('Edit Student Profile', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF0F172A))),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(labelText: 'Full Name', prefixIcon: Icon(Icons.person_outline, size: 20)),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: emailController,
+                      decoration: const InputDecoration(labelText: 'Email Address', prefixIcon: Icon(Icons.email_outlined, size: 20)),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneController,
+                      decoration: const InputDecoration(labelText: 'Phone Number', prefixIcon: Icon(Icons.phone_outlined, size: 20)),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: dobController,
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        labelText: 'Date of Birth',
+                        prefixIcon: const Icon(Icons.calendar_today_outlined, size: 20),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.date_range_rounded, size: 20),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: DateTime(2002, 1, 1),
+                              firstDate: DateTime(1950),
+                              lastDate: DateTime.now(),
+                            );
+                            if (picked != null) {
+                              final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                              setDialogState(() {
+                                dobController.text = '${months[picked.month - 1]} ${picked.day}, ${picked.year}';
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: selectedRole,
+                      decoration: const InputDecoration(labelText: 'Account Role', prefixIcon: Icon(Icons.badge_outlined, size: 20)),
+                      items: const [
+                        DropdownMenuItem(value: 'Student', child: Text('Student')),
+                        DropdownMenuItem(value: 'Employee', child: Text('Employee')),
+                        DropdownMenuItem(value: 'Teacher', child: Text('Teacher')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setDialogState(() => selectedRole = val);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: selectedGender,
+                      decoration: const InputDecoration(labelText: 'Gender', prefixIcon: Icon(Icons.transgender_outlined, size: 20)),
+                      items: const [
+                        DropdownMenuItem(value: 'Male', child: Text('Male')),
+                        DropdownMenuItem(value: 'Female', child: Text('Female')),
+                        DropdownMenuItem(value: 'Other', child: Text('Other')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setDialogState(() => selectedGender = val);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B)))),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E88E5),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(true), 
+                  child: const Text('Save Changes', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
     
     if (confirm != true) return;
@@ -244,8 +329,12 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
         Uri.parse(ApiConfig.adminStudentUpdateUrl(student['id'])),
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
-          'name': nameController.text,
-          'email': emailController.text,
+          'name': nameController.text.trim(),
+          'email': emailController.text.trim(),
+          'phone': phoneController.text.trim(),
+          'dob': dobController.text.trim(),
+          'role': selectedRole,
+          'gender': selectedGender,
         }),
       ).timeout(const Duration(seconds: 10));
       
@@ -494,6 +583,37 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
     }
   }
 
+  void _showLogoutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF0F172A))),
+        content: const Text('Are you sure you want to sign out from the Admin Console?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (context) => const ManualLoginScreen()),
+                (route) => false,
+              );
+            },
+            child: const Text('Sign Out', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -532,27 +652,84 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
         ),
         actions: [
           IconButton(
-            icon: Stack(
-              children: [
-                const Icon(Icons.notifications_none_rounded, color: Color(0xFF475569)),
-                Positioned(
-                  right: 2,
-                  top: 2,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                  ),
-                ),
-              ],
+            splashRadius: 22,
+            icon: Icon(
+              _isMuted ? Icons.notifications_off_outlined : Icons.notifications_none_rounded,
+              color: _isMuted ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+              size: 24,
             ),
-            onPressed: () {},
+            onPressed: () {
+              setState(() => _isMuted = !_isMuted);
+              ScaffoldMessenger.of(context).clearSnackBars();
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    _isMuted ? 'Admin portal notifications muted' : 'Admin portal notifications unmuted',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  backgroundColor: const Color(0xFF0F172A),
+                  duration: const Duration(seconds: 2),
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              );
+            },
           ),
           const SizedBox(width: 4),
-          const CircleAvatar(
-            radius: 14,
-            backgroundColor: Color(0xFF1E88E5),
-            child: Icon(Icons.person, size: 18, color: Colors.white),
+          PopupMenuButton<String>(
+            tooltip: 'Admin Account Menu',
+            offset: const Offset(0, 48),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            onSelected: (val) {
+              if (val == 'settings') {
+                Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
+              } else if (val == 'logout') {
+                _showLogoutDialog();
+              }
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                enabled: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                    Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                    SizedBox(height: 6),
+                    Divider(height: 1),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'settings',
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
+                    SizedBox(width: 10),
+                    Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'logout',
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                    SizedBox(width: 10),
+                    Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ],
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: const BoxDecoration(
+                color: Color(0xFF3B82F6),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 18),
+            ),
           ),
           const SizedBox(width: 16),
         ],
@@ -729,10 +906,22 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
                               children: [
                                 Stack(
                                   children: [
-                                    CircleAvatar(
-                                      radius: 24,
-                                      backgroundColor: const Color(0xFFF1F5F9),
-                                      child: Text(student['name'].toString().substring(0, 1).toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                                    ClipOval(
+                                      child: Container(
+                                        width: 48,
+                                        height: 48,
+                                        color: const Color(0xFFF1F5F9),
+                                        child: Image.network(
+                                          '${ApiConfig.baseUrl}/api/mobile/user/avatar/?name=${Uri.encodeComponent(student['name'].toString())}',
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (context, error, stackTrace) => Center(
+                                            child: Text(
+                                              student['name'].toString().isNotEmpty ? student['name'].toString().substring(0, 1).toUpperCase() : 'U',
+                                              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF475569), fontSize: 16),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                     Positioned(
                                       right: 0,
@@ -919,7 +1108,7 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
             } else if (index == 1) {
               Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (context) => const AdminGeofencingScreen()));
             } else if (index == 3) {
-              // Settings
+              Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
             }
           },
           type: BottomNavigationBarType.fixed,

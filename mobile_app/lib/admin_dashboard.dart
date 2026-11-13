@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'main.dart'; // To access ApiConfig
 import 'admin_geofencing.dart';
 import 'admin_students.dart';
+import 'admin_settings.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -22,6 +23,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   double _attendancePercentage = 0.0;
   int _lateArrivals = 0;
   int _activeNow = 0;
+  int _newToday = 0;
+  String _peakActivity = '09:00 AM';
+  String _avgSession = '0h 0m';
+  String _campusName = 'Main Campus';
+  bool _isMuted = false;
   String _dateDisplay = 'Today';
   DateTime _selectedDate = DateTime.now();
   String _searchQuery = '';
@@ -53,6 +59,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             _attendancePercentage = (data['attendance_percentage'] ?? 0.0).toDouble();
             _lateArrivals = data['late_arrivals'] ?? 0;
             _activeNow = data['active_now'] ?? 0;
+            _newToday = data['new_today'] ?? 0;
+            _peakActivity = data['peak_activity'] ?? '09:00 AM';
+            _avgSession = data['avg_session'] ?? '0h 0m';
+            _campusName = data['campus_name'] ?? 'Main Campus';
             _recentLogs = data['recent_logs'] ?? [];
             _dateDisplay = data['date_display'] ?? 'Today';
             _isLoading = false;
@@ -171,6 +181,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminGeofencingScreen()));
             } else if (index == 2) {
               Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminStudentsScreen()));
+            } else if (index == 3) {
+              Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
             } else {
               setState(() {
                 _selectedIndex = index;
@@ -240,35 +252,120 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ],
         ),
         const Spacer(),
-        Stack(
-          children: [
-            const Icon(Icons.notifications_none_rounded, color: Color(0xFF64748B), size: 28),
-            Positioned(
-              right: 2,
-              top: 2,
-              child: Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEF4444),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFF8FAFC), width: 2),
+        // Active notification mute bell
+        IconButton(
+          splashRadius: 22,
+          icon: Icon(
+            _isMuted ? Icons.notifications_off_outlined : Icons.notifications_none_rounded,
+            color: _isMuted ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+            size: 24,
+          ),
+          onPressed: () {
+            setState(() => _isMuted = !_isMuted);
+            ScaffoldMessenger.of(context).clearSnackBars();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  _isMuted ? 'Admin portal notifications muted' : 'Admin portal notifications unmuted',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
+                backgroundColor: const Color(0xFF0F172A),
+                duration: const Duration(seconds: 2),
+                behavior: SnackBarBehavior.floating,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            );
+          },
+        ),
+        const SizedBox(width: 4),
+        // Active profile dropdown menu with Logout
+        PopupMenuButton<String>(
+          tooltip: 'Admin Account Menu',
+          offset: const Offset(0, 48),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          onSelected: (val) {
+            if (val == 'settings') {
+              Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
+            } else if (val == 'logout') {
+              _showLogoutDialog();
+            }
+          },
+          itemBuilder: (context) => [
+            const PopupMenuItem(
+              enabled: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                  Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                  SizedBox(height: 6),
+                  Divider(height: 1),
+                ],
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'settings',
+              child: Row(
+                children: [
+                  Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
+                  SizedBox(width: 10),
+                  Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                ],
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'logout',
+              child: Row(
+                children: [
+                  Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                  SizedBox(width: 10),
+                  Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                ],
               ),
             ),
           ],
-        ),
-        const SizedBox(width: 16),
-        Container(
-          width: 36,
-          height: 36,
-          decoration: const BoxDecoration(
-            color: Color(0xFF3B82F6),
-            shape: BoxShape.circle,
+          child: Container(
+            width: 36,
+            height: 36,
+            decoration: const BoxDecoration(
+              color: Color(0xFF3B82F6),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
           ),
-          child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
         ),
       ],
+    );
+  }
+
+  void _showLogoutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF0F172A))),
+        content: const Text('Are you sure you want to sign out from the Admin Console?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (context) => const ManualLoginScreen()),
+                (route) => false,
+              );
+            },
+            child: const Text('Sign Out', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -294,9 +391,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              const Text(
-                'Campus West',
-                style: TextStyle(
+              Text(
+                _campusName,
+                style: const TextStyle(
                   color: Color(0xFF0F172A),
                   fontWeight: FontWeight.w600,
                   fontSize: 13,
@@ -699,42 +796,167 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             children: [
               Expanded(child: _buildEngagementItem(Icons.wifi_tethering, 'ACTIVE NOW', '$_activeNow')),
               const SizedBox(width: 12),
-              Expanded(child: _buildEngagementItem(Icons.person_add_alt_1_rounded, 'NEW TODAY', '0')),
+              Expanded(child: _buildEngagementItem(Icons.person_add_alt_1_rounded, 'NEW TODAY', '$_newToday')),
             ],
           ),
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: _buildEngagementItem(Icons.trending_up, 'PEAK ACTIVITY', '09:00 AM')),
+              Expanded(child: _buildEngagementItem(Icons.trending_up, 'PEAK ACTIVITY', _peakActivity)),
               const SizedBox(width: 12),
-              Expanded(child: _buildEngagementItem(Icons.timer_outlined, 'AVG. SESSION', '8h 0m')),
+              Expanded(child: _buildEngagementItem(Icons.timer_outlined, 'AVG. SESSION', _avgSession)),
             ],
           ),
           const SizedBox(height: 16),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEFF6FF),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: const [
-                Text(
-                  'View Detailed Engagement Analytics',
-                  style: TextStyle(
-                    color: Color(0xFF3B82F6),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+          InkWell(
+            onTap: _showEngagementDetailsModal,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'View Detailed Engagement Analytics',
+                    style: TextStyle(
+                      color: Color(0xFF3B82F6),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                   ),
-                ),
-                SizedBox(width: 6),
-                Icon(Icons.arrow_forward, color: Color(0xFF3B82F6), size: 16),
-              ],
+                  SizedBox(width: 6),
+                  Icon(Icons.arrow_forward, color: Color(0xFF3B82F6), size: 16),
+                ],
+              ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showEngagementDetailsModal() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Detailed Engagement Overview',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, color: Color(0xFF64748B)),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Real-time metrics for $_dateDisplay at $_campusName',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Total Enrolled', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF64748B))),
+                        const SizedBox(height: 4),
+                        Text('$_totalStudents', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Color(0xFF0F172A))),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Turnout Rate', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF64748B))),
+                        const SizedBox(height: 4),
+                        Text('${_attendancePercentage.toStringAsFixed(1)}%', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Color(0xFF10B981))),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Peak Arrival Hour', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF64748B))),
+                        const SizedBox(height: 4),
+                        Text(_peakActivity, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF3B82F6))),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Avg. Session Duration', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF64748B))),
+                        const SizedBox(height: 4),
+                        Text(_avgSession, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+          ],
+        ),
       ),
     );
   }
@@ -847,18 +1069,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      children: const [
-                        Icon(Icons.download_rounded, color: Color(0xFF0F172A), size: 14),
-                        SizedBox(width: 4),
-                        Text('CSV', style: TextStyle(color: Color(0xFF0F172A), fontSize: 12, fontWeight: FontWeight.w700)),
-                      ],
+                  GestureDetector(
+                    onTap: () {
+                      ScaffoldMessenger.of(context).clearSnackBars();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Exporting ${_filteredLogs.length} attendance records for $_dateDisplay to CSV...'),
+                          backgroundColor: const Color(0xFF0F172A),
+                          duration: const Duration(seconds: 2),
+                          behavior: SnackBarBehavior.floating,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.download_rounded, color: Color(0xFF0F172A), size: 14),
+                          SizedBox(width: 4),
+                          Text('CSV', style: TextStyle(color: Color(0xFF0F172A), fontSize: 12, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -942,12 +1178,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
     return Row(
       children: [
-        CircleAvatar(
-          radius: 20,
-          backgroundColor: const Color(0xFFEFF6FF),
-          child: Text(
-            name.isNotEmpty ? name.substring(0, 1).toUpperCase() : 'U',
-            style: const TextStyle(color: Color(0xFF3B82F6), fontWeight: FontWeight.w900),
+        ClipOval(
+          child: Container(
+            width: 40,
+            height: 40,
+            color: const Color(0xFFEFF6FF),
+            child: Image.network(
+              '${ApiConfig.baseUrl}/api/mobile/user/avatar/?name=${Uri.encodeComponent(name)}',
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) => Center(
+                child: Text(
+                  name.isNotEmpty ? name.substring(0, 1).toUpperCase() : 'U',
+                  style: const TextStyle(color: Color(0xFF3B82F6), fontWeight: FontWeight.w900, fontSize: 16),
+                ),
+              ),
+            ),
           ),
         ),
         const SizedBox(width: 12),

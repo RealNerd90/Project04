@@ -1502,7 +1502,8 @@ def signin_scan(request: HttpRequest) -> HttpResponse:
             display_name = _normalize_display_name(result.get("name"))
             
             # Prevent deleted users from signing in
-            if RegisteredUser.objects.filter(name=display_name, is_deleted=True).exists():
+            user_obj = RegisteredUser.objects.filter(name=display_name).first()
+            if user_obj and user_obj.is_deleted:
                 return JsonResponse({"success": False, "message": "Account has been disabled."}, status=403)
 
             request.session["display_name"] = display_name
@@ -1510,6 +1511,7 @@ def signin_scan(request: HttpRequest) -> HttpResponse:
             return JsonResponse({
                 "success": True,
                 "name": display_name,
+                "role": user_obj.account_role if user_obj else "",
                 "message": result.get("message", ""),
                 "box": result.get("box"),
                 "timestamp": ts,
@@ -1564,6 +1566,14 @@ def attendance_checkin_scan(request: HttpRequest) -> JsonResponse:
     content_type = request.META.get("CONTENT_TYPE", "")
     if not content_type.startswith("application/json"):
         return JsonResponse({"success": False, "error": "Expected JSON request"}, status=400)
+
+    from .models import SystemSetting
+    sys_setting = SystemSetting.objects.first()
+    if sys_setting and sys_setting.maintenance_mode:
+        return JsonResponse({
+            "success": False,
+            "message": "The system is currently in Maintenance Mode. Attendance check-in is paused."
+        }, status=403)
 
     image_bytes, err = _extract_image_bytes_from_json(request)
     if err:
@@ -1680,6 +1690,14 @@ def attendance_checkout_scan(request: HttpRequest) -> JsonResponse:
     content_type = request.META.get("CONTENT_TYPE", "")
     if not content_type.startswith("application/json"):
         return JsonResponse({"success": False, "error": "Expected JSON request"}, status=400)
+
+    from .models import SystemSetting
+    sys_setting = SystemSetting.objects.first()
+    if sys_setting and sys_setting.maintenance_mode:
+        return JsonResponse({
+            "success": False,
+            "message": "The system is currently in Maintenance Mode. Attendance check-out is paused."
+        }, status=403)
 
     image_bytes, err = _extract_image_bytes_from_json(request)
     if err:

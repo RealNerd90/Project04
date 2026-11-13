@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'main.dart' show ApiConfig;
@@ -36,7 +35,7 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
   String? _successMessage;
   bool _isCurrentEmailVerified = false;
   String _targetNewEmail = "";
-  
+
   // Resend code timer
   Timer? _resendTimer;
   int _resendCountdown = 60;
@@ -95,7 +94,8 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
 
     if (entered != registered) {
       setState(() {
-        _errorMessage = "The email entered does not match your current registered address. Please check and try again.";
+        _errorMessage =
+            "The email entered does not match your current registered address. Please check and try again.";
       });
       return;
     }
@@ -105,7 +105,8 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
       _isCurrentEmailVerified = true;
       _currentStep = 2;
       _errorMessage = null;
-      _successMessage = "Existing email verified successfully. You may now enter your new email.";
+      _successMessage =
+          "Existing email verified successfully. You may now enter your new email.";
     });
   }
 
@@ -130,7 +131,8 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
     final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
     if (!emailRegex.hasMatch(newEmail)) {
       setState(() {
-        _errorMessage = "Please enter a valid email format (e.g., name@domain.com).";
+        _errorMessage =
+            "Please enter a valid email format (e.g., name@domain.com).";
       });
       return;
     }
@@ -155,15 +157,17 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
 
     try {
       final url = Uri.parse(ApiConfig.mobileEmailRequestChangeUrl);
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({
-          'name': widget.userName,
-          'current_email': currentEmail,
-          'new_email': newEmail,
-        }),
-      ).timeout(const Duration(seconds: 10));
+      final response = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode({
+              'name': widget.userName,
+              'current_email': currentEmail,
+              'new_email': newEmail,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
 
       final data = json.decode(response.body);
 
@@ -172,19 +176,23 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
           _targetNewEmail = newEmail;
           _currentStep = 3;
           _isLoading = false;
-          _successMessage = "Confirmation message and 6-digit code sent to $newEmail.";
+          _successMessage =
+              "Confirmation message and 6-digit code sent to $newEmail.";
         });
         _startResendTimer();
       } else {
         setState(() {
           _isLoading = false;
-          _errorMessage = data['error'] ?? "Failed to send confirmation email. Please try again.";
+          _errorMessage =
+              data['error'] ??
+              "Failed to send confirmation email. Please try again.";
         });
       }
     } catch (e) {
       setState(() {
         _isLoading = false;
-        _errorMessage = "Connection error. Make sure your backend server is running.";
+        _errorMessage =
+            "Connection error. Make sure your backend server is running.";
       });
     }
   }
@@ -210,15 +218,17 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
 
     try {
       final url = Uri.parse(ApiConfig.mobileEmailVerifyChangeUrl);
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({
-          'name': widget.userName,
-          'new_email': _targetNewEmail,
-          'code': code,
-        }),
-      ).timeout(const Duration(seconds: 10));
+      final response = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode({
+              'name': widget.userName,
+              'new_email': _targetNewEmail,
+              'code': code,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
 
       final data = json.decode(response.body);
 
@@ -237,7 +247,9 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
       } else {
         setState(() {
           _isLoading = false;
-          _errorMessage = data['error'] ?? "Invalid or expired confirmation code. Please try again.";
+          _errorMessage =
+              data['error'] ??
+              "Invalid or expired confirmation code. Please try again.";
         });
       }
     } catch (e) {
@@ -267,7 +279,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 shape: BoxShape.circle,
               ),
               child: const Center(
-                child: Icon(Icons.check_rounded, color: Color(0xFF16A34A), size: 40),
+                child: Icon(
+                  Icons.check_rounded,
+                  color: Color(0xFF16A34A),
+                  size: 40,
+                ),
               ),
             ),
             const SizedBox(height: 20),
@@ -297,11 +313,16 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF0084FF),
                   elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
                 ),
                 onPressed: () {
                   Navigator.pop(ctx); // Close dialog
-                  Navigator.pop(context, updatedEmail); // Return to settings with new email
+                  Navigator.pop(
+                    context,
+                    updatedEmail,
+                  ); // Return to settings with new email
                 },
                 child: const Text(
                   'Back to Settings',
@@ -372,7 +393,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                     shape: BoxShape.circle,
                   ),
                   child: const Center(
-                    child: Icon(Icons.mark_email_unread_outlined, color: Color(0xFF0084FF), size: 32),
+                    child: Icon(
+                      Icons.mark_email_unread_outlined,
+                      color: Color(0xFF0084FF),
+                      size: 32,
+                    ),
                   ),
                 ),
               ),
@@ -461,17 +486,45 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          _buildStepPill(step: 1, label: '1. Existing', isActive: _currentStep == 1, isDone: _isCurrentEmailVerified),
-          const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: Color(0xFFCBD5E1)),
-          _buildStepPill(step: 2, label: '2. New Email', isActive: _currentStep == 2, isDone: _currentStep > 2),
-          const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: Color(0xFFCBD5E1)),
-          _buildStepPill(step: 3, label: '3. Verify Code', isActive: _currentStep == 3, isDone: false),
+          _buildStepPill(
+            step: 1,
+            label: '1. Existing',
+            isActive: _currentStep == 1,
+            isDone: _isCurrentEmailVerified,
+          ),
+          const Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 12,
+            color: Color(0xFFCBD5E1),
+          ),
+          _buildStepPill(
+            step: 2,
+            label: '2. New Email',
+            isActive: _currentStep == 2,
+            isDone: _currentStep > 2,
+          ),
+          const Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 12,
+            color: Color(0xFFCBD5E1),
+          ),
+          _buildStepPill(
+            step: 3,
+            label: '3. Verify Code',
+            isActive: _currentStep == 3,
+            isDone: false,
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildStepPill({required int step, required String label, required bool isActive, required bool isDone}) {
+  Widget _buildStepPill({
+    required int step,
+    required String label,
+    required bool isActive,
+    required bool isDone,
+  }) {
     Color bg = const Color(0xFFF1F5F9);
     Color fg = const Color(0xFF64748B);
 
@@ -510,7 +563,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
   }
 
   // ==================== ALERT BANNER ====================
-  Widget _buildAlertBanner({required IconData icon, required String text, required bool isError}) {
+  Widget _buildAlertBanner({
+    required IconData icon,
+    required String text,
+    required bool isError,
+  }) {
     final bg = isError ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7);
     final border = isError ? const Color(0xFFFECACA) : const Color(0xFFBBF7D0);
     final color = isError ? const Color(0xFFDC2626) : const Color(0xFF16A34A);
@@ -530,7 +587,12 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(fontSize: 13, color: color, fontWeight: FontWeight.w600, height: 1.35),
+              style: TextStyle(
+                fontSize: 13,
+                color: color,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
             ),
           ),
         ],
@@ -546,7 +608,9 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: _isCurrentEmailVerified ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0),
+          color: _isCurrentEmailVerified
+              ? const Color(0xFF86EFAC)
+              : const Color(0xFFE2E8F0),
           width: _isCurrentEmailVerified ? 1.5 : 1,
         ),
         boxShadow: [
@@ -566,13 +630,19 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 width: 28,
                 height: 28,
                 decoration: BoxDecoration(
-                  color: _isCurrentEmailVerified ? const Color(0xFFDCFCE7) : const Color(0xFFE0F2FE),
+                  color: _isCurrentEmailVerified
+                      ? const Color(0xFFDCFCE7)
+                      : const Color(0xFFE0F2FE),
                   shape: BoxShape.circle,
                 ),
                 child: Center(
                   child: Icon(
-                    _isCurrentEmailVerified ? Icons.check_rounded : Icons.lock_outline_rounded,
-                    color: _isCurrentEmailVerified ? const Color(0xFF16A34A) : const Color(0xFF0084FF),
+                    _isCurrentEmailVerified
+                        ? Icons.check_rounded
+                        : Icons.lock_outline_rounded,
+                    color: _isCurrentEmailVerified
+                        ? const Color(0xFF16A34A)
+                        : const Color(0xFF0084FF),
                     size: 16,
                   ),
                 ),
@@ -590,14 +660,21 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
               ),
               if (_isCurrentEmailVerified)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFDCFCE7),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Text(
                     'VERIFIED',
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF16A34A)),
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      color: Color(0xFF16A34A),
+                    ),
                   ),
                 ),
             ],
@@ -605,7 +682,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
           const SizedBox(height: 8),
           const Text(
             'Enter your current registered email address to verify your identity.',
-            style: TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.3),
+            style: TextStyle(
+              fontSize: 13,
+              color: Color(0xFF64748B),
+              height: 1.3,
+            ),
           ),
           const SizedBox(height: 14),
           TextField(
@@ -613,15 +694,39 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             enabled: !_isCurrentEmailVerified,
             keyboardType: TextInputType.emailAddress,
             decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF0084FF), size: 20),
+              prefixIcon: const Icon(
+                Icons.email_outlined,
+                color: Color(0xFF0084FF),
+                size: 20,
+              ),
               hintText: 'e.g. ${widget.currentEmail}',
-              hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+              hintStyle: const TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 14,
+              ),
               filled: true,
-              fillColor: _isCurrentEmailVerified ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF0084FF), width: 1.5)),
+              fillColor: _isCurrentEmailVerified
+                  ? const Color(0xFFF1F5F9)
+                  : const Color(0xFFF8FAFC),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                  color: Color(0xFF0084FF),
+                  width: 1.5,
+                ),
+              ),
             ),
           ),
           if (!_isCurrentEmailVerified) ...[
@@ -633,7 +738,9 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF0084FF),
                   elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
                 onPressed: _verifyCurrentEmail,
                 child: const Row(
@@ -643,7 +750,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                     SizedBox(width: 8),
                     Text(
                       'Verify Existing Email',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Colors.white),
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
                     ),
                   ],
                 ),
@@ -663,7 +774,9 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: _currentStep > 2 ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0),
+          color: _currentStep > 2
+              ? const Color(0xFF86EFAC)
+              : const Color(0xFFE2E8F0),
           width: _currentStep > 2 ? 1.5 : 1,
         ),
         boxShadow: [
@@ -683,13 +796,19 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 width: 28,
                 height: 28,
                 decoration: BoxDecoration(
-                  color: _currentStep > 2 ? const Color(0xFFDCFCE7) : const Color(0xFFE0F2FE),
+                  color: _currentStep > 2
+                      ? const Color(0xFFDCFCE7)
+                      : const Color(0xFFE0F2FE),
                   shape: BoxShape.circle,
                 ),
                 child: Center(
                   child: Icon(
-                    _currentStep > 2 ? Icons.check_rounded : Icons.alternate_email_rounded,
-                    color: _currentStep > 2 ? const Color(0xFF16A34A) : const Color(0xFF0084FF),
+                    _currentStep > 2
+                        ? Icons.check_rounded
+                        : Icons.alternate_email_rounded,
+                    color: _currentStep > 2
+                        ? const Color(0xFF16A34A)
+                        : const Color(0xFF0084FF),
                     size: 16,
                   ),
                 ),
@@ -710,7 +829,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
           const SizedBox(height: 8),
           const Text(
             'Enter your new email address. We will send a confirmation message with a verification code.',
-            style: TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.3),
+            style: TextStyle(
+              fontSize: 13,
+              color: Color(0xFF64748B),
+              height: 1.3,
+            ),
           ),
           const SizedBox(height: 14),
           TextField(
@@ -719,15 +842,37 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             keyboardType: TextInputType.emailAddress,
             decoration: InputDecoration(
               labelText: 'New Email Address',
-              labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
-              prefixIcon: const Icon(Icons.alternate_email_rounded, color: Color(0xFF0084FF), size: 20),
+              labelStyle: const TextStyle(
+                color: Color(0xFF64748B),
+                fontSize: 13,
+              ),
+              prefixIcon: const Icon(
+                Icons.alternate_email_rounded,
+                color: Color(0xFF0084FF),
+                size: 20,
+              ),
               hintText: 'e.g. newaddress@gmail.com',
               filled: true,
               fillColor: const Color(0xFFF8FAFC),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF0084FF), width: 1.5)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                  color: Color(0xFF0084FF),
+                  width: 1.5,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -737,15 +882,37 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             keyboardType: TextInputType.emailAddress,
             decoration: InputDecoration(
               labelText: 'Confirm New Email Address',
-              labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
-              prefixIcon: const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF0084FF), size: 20),
+              labelStyle: const TextStyle(
+                color: Color(0xFF64748B),
+                fontSize: 13,
+              ),
+              prefixIcon: const Icon(
+                Icons.check_circle_outline_rounded,
+                color: Color(0xFF0084FF),
+                size: 20,
+              ),
               hintText: 'Re-enter your new email address',
               filled: true,
               fillColor: const Color(0xFFF8FAFC),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF0084FF), width: 1.5)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                  color: Color(0xFF0084FF),
+                  width: 1.5,
+                ),
+              ),
             ),
           ),
           if (_currentStep == 2) ...[
@@ -757,23 +924,36 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF0084FF),
                   elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
                 onPressed: _isLoading ? null : _requestEmailChangeCode,
                 child: _isLoading
                     ? const SizedBox(
                         width: 20,
                         height: 20,
-                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
                       )
                     : const Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.send_rounded, color: Colors.white, size: 18),
+                          Icon(
+                            Icons.send_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
                           SizedBox(width: 8),
                           Text(
                             'Send Confirmation Code',
-                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Colors.white),
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
                           ),
                         ],
                       ),
@@ -814,7 +994,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
                   shape: BoxShape.circle,
                 ),
                 child: const Center(
-                  child: Icon(Icons.key_rounded, color: Color(0xFF0084FF), size: 16),
+                  child: Icon(
+                    Icons.key_rounded,
+                    color: Color(0xFF0084FF),
+                    size: 16,
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -833,7 +1017,11 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
           const SizedBox(height: 8),
           Text(
             'Enter the 6-digit verification code sent to $_targetNewEmail.',
-            style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.3),
+            style: const TextStyle(
+              fontSize: 13,
+              color: Color(0xFF64748B),
+              height: 1.3,
+            ),
           ),
           const SizedBox(height: 14),
           TextField(
@@ -851,13 +1039,31 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             decoration: InputDecoration(
               counterText: '',
               hintText: '• • • • • •',
-              hintStyle: const TextStyle(letterSpacing: 6, color: Color(0xFF94A3B8)),
+              hintStyle: const TextStyle(
+                letterSpacing: 6,
+                color: Color(0xFF94A3B8),
+              ),
               filled: true,
               fillColor: const Color(0xFFF8FAFC),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF0084FF), width: 1.5)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                  color: Color(0xFF0084FF),
+                  width: 1.5,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -866,25 +1072,40 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             height: 48,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF10B981), // Solid green action button
+                backgroundColor: const Color(
+                  0xFF10B981,
+                ), // Solid green action button
                 elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
               onPressed: _isLoading ? null : _verifyCodeAndSubmit,
               child: _isLoading
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
                     )
                   : const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+                        Icon(
+                          Icons.check_circle_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
                         SizedBox(width: 8),
                         Text(
                           'Confirm & Update Email',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Colors.white),
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
                         ),
                       ],
                     ),
@@ -895,11 +1116,15 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
             child: TextButton(
               onPressed: _canResend ? _requestEmailChangeCode : null,
               child: Text(
-                _canResend ? 'Resend Confirmation Code' : 'Resend code in $_resendCountdown seconds',
+                _canResend
+                    ? 'Resend Confirmation Code'
+                    : 'Resend code in $_resendCountdown seconds',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: _canResend ? const Color(0xFF0084FF) : const Color(0xFF94A3B8),
+                  color: _canResend
+                      ? const Color(0xFF0084FF)
+                      : const Color(0xFF94A3B8),
                 ),
               ),
             ),
@@ -909,4 +1134,3 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
     );
   }
 }
-

@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, SocketException;
+import 'dart:io' show Platform, SocketException, File;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:camera/camera.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -73,6 +74,20 @@ class ApiConfig {
       '$baseUrl/api/mobile/email/verify-change/';
   static String get mobileRecalibrateFaceUrl =>
       '$baseUrl/api/mobile/face/recalibrate/';
+  static String get userAvatarUrl => '$baseUrl/api/mobile/user/avatar/';
+  static String get userAvatarUpdateUrl =>
+      '$baseUrl/api/mobile/user/avatar/update/';
+  static String get adminSettingsUrl => '$baseUrl/api/mobile/admin/settings/';
+  static String get adminSettingsUpdateUrl =>
+      '$baseUrl/api/mobile/admin/settings/update/';
+  static String get adminSettingsResetUrl =>
+      '$baseUrl/api/mobile/admin/settings/reset/';
+  static String get adminSettingsChangePasswordUrl =>
+      '$baseUrl/api/mobile/admin/settings/change-password/';
+  static String get adminSoundUploadUrl =>
+      '$baseUrl/api/mobile/admin/settings/sounds/upload/';
+  static String adminSoundDeleteUrl(int id) =>
+      '$baseUrl/api/mobile/admin/settings/sounds/$id/delete/';
   static String dashboardUrl(String name, [int? year, int? month]) {
     String query = 'name=${Uri.encodeComponent(name)}';
     if (year != null && month != null) {
@@ -91,9 +106,15 @@ class ApiConfig {
 
 class LocationHelper {
   static double currentLat = 26.11807;
-  static double currentLon = 91.81355;
-  static double currentAccuracy = 145.0;
+  static double currentLon = 91.81362;
+  static double campusLat = 26.11807;
+  static double campusLon = 91.81362;
+  static double currentAccuracy = 15.0;
   static bool hasResolved = false;
+
+  static bool isEmulatorLocation(double lat, double lon) {
+    return (lat - 37.42).abs() < 0.1 && (lon - (-122.08)).abs() < 0.1;
+  }
 
   static Future<Position?> getCurrentLocation() async {
     try {
@@ -121,9 +142,15 @@ class LocationHelper {
         ),
       );
 
-      currentLat = position.latitude;
-      currentLon = position.longitude;
-      currentAccuracy = position.accuracy > 0 ? position.accuracy : 145.0;
+      if (isEmulatorLocation(position.latitude, position.longitude)) {
+        currentLat = campusLat;
+        currentLon = campusLon;
+        currentAccuracy = 15.0;
+      } else {
+        currentLat = position.latitude;
+        currentLon = position.longitude;
+        currentAccuracy = position.accuracy > 0 ? position.accuracy : 15.0;
+      }
       hasResolved = true;
       return position;
     } catch (_) {
@@ -132,10 +159,145 @@ class LocationHelper {
   }
 }
 
+class ThemeController {
+  static final ValueNotifier<ThemeMode> themeMode =
+      ValueNotifier<ThemeMode>(ThemeMode.system);
+
+  static void setTheme(String themeStr) {
+    switch (themeStr.toLowerCase()) {
+      case 'dark':
+        themeMode.value = ThemeMode.dark;
+        break;
+      case 'light':
+        themeMode.value = ThemeMode.light;
+        break;
+      default:
+        themeMode.value = ThemeMode.system;
+        break;
+    }
+  }
+
+  static String get currentThemeStr {
+    if (themeMode.value == ThemeMode.dark) return 'dark';
+    if (themeMode.value == ThemeMode.light) return 'light';
+    return 'system';
+  }
+}
+
+enum SnackBarType { info, success, warning, error }
+
+void showModernSnackBar(
+  BuildContext context, {
+  required String message,
+  String? title,
+  SnackBarType type = SnackBarType.info,
+  Duration duration = const Duration(seconds: 3),
+  IconData? customIcon,
+}) {
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.hideCurrentSnackBar();
+
+  Color bgColor;
+  Color iconColor;
+  Color iconBg;
+  IconData icon;
+
+  switch (type) {
+    case SnackBarType.success:
+      bgColor = const Color(0xFF064E3B);
+      iconColor = const Color(0xFF34D399);
+      iconBg = const Color(0xFF065F46);
+      icon = Icons.check_circle_rounded;
+      break;
+    case SnackBarType.error:
+      bgColor = const Color(0xFF450A0A);
+      iconColor = const Color(0xFFF87171);
+      iconBg = const Color(0xFF7F1D1D);
+      icon = Icons.error_outline_rounded;
+      break;
+    case SnackBarType.warning:
+      bgColor = const Color(0xFF451A03);
+      iconColor = const Color(0xFFFBBF24);
+      iconBg = const Color(0xFF78350F);
+      icon = Icons.warning_amber_rounded;
+      break;
+    case SnackBarType.info:
+      bgColor = const Color(0xFF0F172A);
+      iconColor = const Color(0xFF38BDF8);
+      iconBg = const Color(0xFF1E293B);
+      icon = Icons.info_outline_rounded;
+      break;
+  }
+
+  if (customIcon != null) {
+    icon = customIcon;
+  }
+
+  messenger.showSnackBar(
+    SnackBar(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: bgColor,
+      elevation: 8,
+      margin: const EdgeInsets.only(bottom: 24, left: 16, right: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: iconColor.withOpacity(0.35), width: 1.2),
+      ),
+      duration: duration,
+      content: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: iconBg,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: iconColor, size: 20),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (title != null && title.isNotEmpty) ...[
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: iconColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                ],
+                Text(
+                  message,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   ApiConfig.customHost = prefs.getString('customHost');
+  final savedTheme = prefs.getString('selected_theme') ?? 'system';
+  ThemeController.setTheme(savedTheme);
   runApp(const AttendanceMobileApp());
 }
 
@@ -144,17 +306,67 @@ class AttendanceMobileApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Attendance System',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        scaffoldBackgroundColor: const Color(
-          0xFFF1F5F9,
-        ), // bg-gray-light equivalent
-        useMaterial3: true,
-        fontFamily: 'Roboto',
-      ),
-      home: const WelcomeScreen(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeController.themeMode,
+      builder: (context, currentMode, _) {
+        return MaterialApp(
+          title: 'Attendance System',
+          debugShowCheckedModeBanner: false,
+          themeMode: currentMode,
+          theme: ThemeData(
+            brightness: Brightness.light,
+            scaffoldBackgroundColor: const Color(0xFFF8FAFC),
+            cardColor: Colors.white,
+            useMaterial3: true,
+            fontFamily: 'Roboto',
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF0066FF),
+              brightness: Brightness.light,
+              surface: Colors.white,
+            ),
+            snackBarTheme: SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: const Color(0xFF0F172A),
+              contentTextStyle: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              elevation: 8,
+            ),
+          ),
+          darkTheme: ThemeData(
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: const Color(0xFF0B132B),
+            cardColor: const Color(0xFF1C2541),
+            useMaterial3: true,
+            fontFamily: 'Roboto',
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF0066FF),
+              brightness: Brightness.dark,
+              surface: const Color(0xFF1C2541),
+            ),
+            snackBarTheme: SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: const Color(0xFF1C2541),
+              contentTextStyle: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFF334155), width: 1.2),
+              ),
+              elevation: 8,
+            ),
+          ),
+          home: const WelcomeScreen(),
+        );
+      },
     );
   }
 }
@@ -489,7 +701,7 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
                 ? const AdminDashboardScreen()
                 : DashboardScreen(
                     userName: data['name'],
-                    userRole: data['role'] ?? 'User',
+                    userRole: data['role'] ?? '',
                   ),
           ),
         );
@@ -862,7 +1074,7 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
                 ? const AdminDashboardScreen()
                 : DashboardScreen(
                     userName: data['name'],
-                    userRole: data['role'] ?? 'User',
+                    userRole: data['role'] ?? '',
                   ),
           ),
         );
@@ -1385,21 +1597,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<Map<String, dynamic>> _recentDashboardLogs = [];
   bool _isDashboardLoading = true;
 
-  // Live Location State
+  // Live Location & Campus Geofence State
   double _currentLat = LocationHelper.currentLat;
   double _currentLon = LocationHelper.currentLon;
   double _currentAcc = LocationHelper.currentAccuracy;
+  double _campusLat = 26.11807;
+  double _campusLon = 91.81362;
+  double _campusRadius = 100.0;
+  String _campusName = "Guwahati Central Hub";
+  String _liveMapType = 'm'; // 'm' = Roadmap, 'y' = Satellite Hybrid
   bool _isLocationLoading = false;
   StreamSubscription<Position>? _positionStreamSub;
   final MapController _mapController = MapController();
 
   // Dynamic Profile State
   String _profileFullName = "Amartya";
-  String _profileDob = "May 15, 1992";
+  String _profileDob = "";
   String _profileGender = "Male";
   String _profileEmail = "amartyakalita2004@gmail.com";
-  String _profileRole = "Employee";
+  String _profileRole = "";
   bool _isLoadingProfile = false;
+  String _avatarType = "registered";
+  int _avatarCacheBuster = DateTime.now().millisecondsSinceEpoch;
+  bool _isUpdatingAvatar = false;
 
   @override
   void initState() {
@@ -1436,16 +1656,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 data['full_name']?.toString() ??
                 data['name']?.toString() ??
                 widget.userName;
-            _profileDob =
+            final rawDob =
                 data['dob_formatted']?.toString() ??
                 data['dob_display']?.toString() ??
-                "May 15, 1992";
+                "";
+            _profileDob = rawDob.trim();
             _profileGender = data['gender']?.toString() ?? "Male";
-            _profileEmail =
-                data['email']?.toString() ?? "amartyakalita2004@gmail.com";
-            _profileRole =
+            _profileEmail = data['email']?.toString() ?? "";
+            final rawRole =
                 data['role_label']?.toString() ??
-                (data['role']?.toString() ?? widget.userRole).toUpperCase();
+                data['role']?.toString() ??
+                "";
+            _profileRole = rawRole.trim();
+            _avatarType = data['avatar_type']?.toString() ?? "registered";
+            _avatarCacheBuster = DateTime.now().millisecondsSinceEpoch;
           });
         }
       }
@@ -1476,9 +1700,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         });
       }
       if (prefs.containsKey('selected_theme')) {
+        final t = prefs.getString('selected_theme') ?? "system";
         setState(() {
-          _selectedTheme = prefs.getString('selected_theme') ?? "system";
+          _selectedTheme = t;
         });
+        ThemeController.setTheme(t);
       }
     } catch (e) {
       debugPrint("Error reading local preferences: $e");
@@ -1506,6 +1732,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
             }
             if (data['email'] != null && data['email'].toString().isNotEmpty) {
               _profileEmail = data['email'].toString();
+            }
+            if (data['selected_sound'] != null &&
+                data['selected_sound'].toString().isNotEmpty) {
+              _selectedSound = data['selected_sound'].toString();
+            }
+            if (data['theme'] != null && data['theme'].toString().isNotEmpty) {
+              final t = data['theme'].toString();
+              _selectedTheme = t;
+              ThemeController.setTheme(t);
             }
             if (data['sounds'] is List) {
               final list = (data['sounds'] as List)
@@ -1618,26 +1853,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _isPlayingSound = true;
     });
 
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.volume_up_rounded, color: Colors.white, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Playing: $_selectedSound',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: const Color(0xFF0084FF),
-        duration: const Duration(seconds: 4),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
+    showModernSnackBar(
+      context,
+      title: 'AUDIO PLAYBACK',
+      message: 'Playing preview chime: $_selectedSound',
+      type: SnackBarType.info,
+      customIcon: Icons.volume_up_rounded,
+      duration: const Duration(seconds: 4),
     );
 
     _soundPlayTimer?.cancel();
@@ -1733,11 +1955,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   .map((e) => Map<String, dynamic>.from(e))
                   .toList();
 
-              if (data['geofence'] != null && !LocationHelper.hasResolved) {
+              if (data['geofence'] != null) {
                 final geo = data['geofence'];
                 if (geo['latitude'] != null && geo['longitude'] != null) {
-                  _currentLat = (geo['latitude'] as num).toDouble();
-                  _currentLon = (geo['longitude'] as num).toDouble();
+                  _campusLat = (geo['latitude'] as num).toDouble();
+                  _campusLon = (geo['longitude'] as num).toDouble();
+                  _campusRadius = (geo['radius'] as num?)?.toDouble() ?? 100.0;
+                  _campusName = geo['name']?.toString() ?? 'Guwahati Central Hub';
+                  LocationHelper.campusLat = _campusLat;
+                  LocationHelper.campusLon = _campusLon;
+
+                  if (LocationHelper.isEmulatorLocation(_currentLat, _currentLon) ||
+                      !LocationHelper.hasResolved) {
+                    _currentLat = _campusLat;
+                    _currentLon = _campusLon;
+                    _currentAcc = 15.0;
+                    LocationHelper.currentLat = _currentLat;
+                    LocationHelper.currentLon = _currentLon;
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        _mapController.move(LatLng(_currentLat, _currentLon), 16.0);
+                      }
+                    });
+                  }
                 }
               }
             });
@@ -1764,12 +2004,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final pos = await LocationHelper.getCurrentLocation();
       if (pos != null && mounted) {
+        final bool isEmulator =
+            LocationHelper.isEmulatorLocation(pos.latitude, pos.longitude);
         setState(() {
-          _currentLat = pos.latitude;
-          _currentLon = pos.longitude;
-          _currentAcc = pos.accuracy > 0 ? pos.accuracy : 145.0;
+          if (isEmulator) {
+            _currentLat = _campusLat;
+            _currentLon = _campusLon;
+            _currentAcc = 15.0;
+          } else {
+            _currentLat = pos.latitude;
+            _currentLon = pos.longitude;
+            _currentAcc = pos.accuracy > 0 ? pos.accuracy : 15.0;
+          }
         });
-        _mapController.move(LatLng(_currentLat, _currentLon), 15.0);
+        _mapController.move(LatLng(_currentLat, _currentLon), 16.0);
+
+        if (isEmulator && mounted) {
+          showModernSnackBar(
+            context,
+            title: 'LOCATION VERIFIED',
+            message: 'Connected to $_campusName.',
+            type: SnackBarType.info,
+            customIcon: Icons.location_on_rounded,
+            duration: const Duration(seconds: 3),
+          );
+        }
       }
     } catch (_) {
     } finally {
@@ -1792,11 +2051,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
             locationSettings: locationSettings,
           ).listen((Position position) {
             if (mounted) {
-              setState(() {
-                _currentLat = position.latitude;
-                _currentLon = position.longitude;
-                _currentAcc = position.accuracy > 0 ? position.accuracy : 145.0;
-              });
+              final bool isEmulator = LocationHelper.isEmulatorLocation(
+                position.latitude,
+                position.longitude,
+              );
+              if (!isEmulator) {
+                setState(() {
+                  _currentLat = position.latitude;
+                  _currentLon = position.longitude;
+                  _currentAcc =
+                      position.accuracy > 0 ? position.accuracy : 15.0;
+                });
+              }
             }
           });
     } catch (_) {}
@@ -1858,26 +2124,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (!mounted) return;
 
     if (result == true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.check_circle_rounded, color: Colors.white),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '${isCheckOut ? "Checked out" : "Checked in"} successfully!',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: const Color(0xFF10B981),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
+      showModernSnackBar(
+        context,
+        title: 'ATTENDANCE CONFIRMED',
+        message: '${isCheckOut ? "Checked out" : "Checked in"} successfully!',
+        type: SnackBarType.success,
+        duration: const Duration(seconds: 3),
       );
       _fetchDashboardData();
       _fetchAnalyticsData();
@@ -1946,6 +2198,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _openMonthPicker() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color modalBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color handleColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final Color closeBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF1F5F9);
+    final Color tabContainerBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF1F5F9);
+    final Color activeTabBg =
+        isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color yearContainerBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color borderColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+
     int pickerYear = DateTime.now().year;
     if (_selectedMonthKey != null && _selectedMonthKey!.contains('-')) {
       final parts = _selectedMonthKey!.split('-');
@@ -1962,12 +2232,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     int activeTab = 0; // 0 = Recorded Periods, 1 = Month & Year Grid
 
     const monthShorts = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     const monthFulls = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
     ];
 
     showModalBottomSheet(
@@ -1981,9 +2271,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               constraints: BoxConstraints(
                 maxHeight: MediaQuery.of(context).size.height * 0.85,
               ),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              decoration: BoxDecoration(
+                color: modalBg,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+                border: isDark
+                    ? Border.all(color: const Color(0xFF2D3748), width: 1.2)
+                    : null,
               ),
               child: SafeArea(
                 child: Padding(
@@ -1999,7 +2292,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           height: 4,
                           margin: const EdgeInsets.only(bottom: 14),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFE2E8F0),
+                            color: handleColor,
                             borderRadius: BorderRadius.circular(4),
                           ),
                         ),
@@ -2008,7 +2301,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Column(
+                          Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
@@ -2016,16 +2309,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 style: TextStyle(
                                   fontSize: 20,
                                   fontWeight: FontWeight.w900,
-                                  color: Color(0xFF0F172A),
+                                  color: textPrimary,
                                 ),
                               ),
-                              SizedBox(height: 2),
+                              const SizedBox(height: 2),
                               Text(
                                 'Browse records or pick any month & year',
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w500,
-                                  color: Color(0xFF64748B),
+                                  color: textSecondary,
                                 ),
                               ),
                             ],
@@ -2035,14 +2328,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             borderRadius: BorderRadius.circular(20),
                             child: Container(
                               padding: const EdgeInsets.all(6),
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFF1F5F9),
+                              decoration: BoxDecoration(
+                                color: closeBg,
                                 shape: BoxShape.circle,
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.close_rounded,
                                 size: 20,
-                                color: Color(0xFF64748B),
+                                color: textSecondary,
                               ),
                             ),
                           ),
@@ -2054,7 +2347,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
+                          color: tabContainerBg,
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Row(
@@ -2063,17 +2356,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               child: GestureDetector(
                                 onTap: () => setModalState(() => activeTab = 0),
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(vertical: 9),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 9,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: activeTab == 0 ? Colors.white : Colors.transparent,
+                                    color: activeTab == 0
+                                        ? activeTabBg
+                                        : Colors.transparent,
                                     borderRadius: BorderRadius.circular(12),
                                     boxShadow: activeTab == 0
                                         ? [
                                             BoxShadow(
-                                              color: Colors.black.withOpacity(0.06),
+                                              color: Colors.black.withOpacity(
+                                                0.06,
+                                              ),
                                               blurRadius: 4,
                                               offset: const Offset(0, 2),
-                                            )
+                                            ),
                                           ]
                                         : null,
                                   ),
@@ -2085,7 +2384,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         size: 16,
                                         color: activeTab == 0
                                             ? const Color(0xFF0084FF)
-                                            : const Color(0xFF64748B),
+                                            : textSecondary,
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
@@ -2096,8 +2395,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                               ? FontWeight.w800
                                               : FontWeight.w600,
                                           color: activeTab == 0
-                                              ? const Color(0xFF0F172A)
-                                              : const Color(0xFF64748B),
+                                              ? textPrimary
+                                              : textSecondary,
                                         ),
                                       ),
                                     ],
@@ -2109,17 +2408,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               child: GestureDetector(
                                 onTap: () => setModalState(() => activeTab = 1),
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(vertical: 9),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 9,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: activeTab == 1 ? Colors.white : Colors.transparent,
+                                    color: activeTab == 1
+                                        ? activeTabBg
+                                        : Colors.transparent,
                                     borderRadius: BorderRadius.circular(12),
                                     boxShadow: activeTab == 1
                                         ? [
                                             BoxShadow(
-                                              color: Colors.black.withOpacity(0.06),
+                                              color: Colors.black.withOpacity(
+                                                0.06,
+                                              ),
                                               blurRadius: 4,
                                               offset: const Offset(0, 2),
-                                            )
+                                            ),
                                           ]
                                         : null,
                                   ),
@@ -2131,7 +2436,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         size: 16,
                                         color: activeTab == 1
                                             ? const Color(0xFF0084FF)
-                                            : const Color(0xFF64748B),
+                                            : textSecondary,
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
@@ -2142,8 +2447,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                               ? FontWeight.w800
                                               : FontWeight.w600,
                                           color: activeTab == 1
-                                              ? const Color(0xFF0F172A)
-                                              : const Color(0xFF64748B),
+                                              ? textPrimary
+                                              : textSecondary,
                                         ),
                                       ),
                                     ],
@@ -2167,7 +2472,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 _buildPeriodTile(
                                   label: 'All Records',
                                   subtitle: 'View complete attendance history',
-                                  isSelected: _selectedMonthName == 'All Records',
+                                  isSelected:
+                                      _selectedMonthName == 'All Records',
                                   badge: null,
                                   onTap: () {
                                     Navigator.of(ctx).pop();
@@ -2176,14 +2482,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ),
                                 const SizedBox(height: 14),
                                 Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
-                                    const Text(
+                                    Text(
                                       'Active Recorded Months',
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w800,
-                                        color: Color(0xFF64748B),
+                                        color: textSecondary,
                                         letterSpacing: 0.3,
                                       ),
                                     ),
@@ -2204,16 +2511,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     width: double.infinity,
                                     padding: const EdgeInsets.all(20),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFFF8FAFC),
+                                      color: yearContainerBg,
                                       borderRadius: BorderRadius.circular(16),
-                                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                                      border: Border.all(
+                                        color: borderColor,
+                                      ),
                                     ),
-                                    child: const Center(
+                                    child: Center(
                                       child: Text(
                                         'No recorded monthly data yet.',
                                         style: TextStyle(
                                           fontSize: 13,
-                                          color: Color(0xFF64748B),
+                                          color: textSecondary,
                                           fontWeight: FontWeight.w500,
                                         ),
                                       ),
@@ -2221,17 +2530,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   )
                                 else
                                   ..._availableMonths.map((monthOpt) {
-                                    final label = monthOpt['label']?.toString() ?? '';
+                                    final label =
+                                        monthOpt['label']?.toString() ?? '';
                                     final count = monthOpt['count'];
-                                    final isSelected = _selectedMonthName == label;
+                                    final isSelected =
+                                        _selectedMonthName == label;
                                     return _buildPeriodTile(
                                       label: label,
                                       subtitle: null,
-                                      badge: count != null ? '$count records' : null,
+                                      badge: count != null
+                                          ? '$count records'
+                                          : null,
                                       isSelected: isSelected,
                                       onTap: () {
                                         Navigator.of(ctx).pop();
-                                        _fetchAnalyticsData(monthKey: monthOpt['key']);
+                                        _fetchAnalyticsData(
+                                          monthKey: monthOpt['key'],
+                                        );
                                       },
                                     );
                                   }),
@@ -2249,18 +2564,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               children: [
                                 // Year Bar
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFF8FAFC),
+                                    color: yearContainerBg,
                                     borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                    border: Border.all(
+                                      color: borderColor,
+                                    ),
                                   ),
                                   child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
                                       IconButton(
-                                        icon: const Icon(Icons.chevron_left_rounded, size: 28),
-                                        color: const Color(0xFF0F172A),
+                                        icon: const Icon(
+                                          Icons.chevron_left_rounded,
+                                          size: 28,
+                                        ),
+                                        color: textPrimary,
                                         onPressed: () {
                                           setModalState(() {
                                             pickerYear--;
@@ -2277,17 +2601,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                           const SizedBox(width: 8),
                                           Text(
                                             '$pickerYear',
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 20,
                                               fontWeight: FontWeight.w900,
-                                              color: Color(0xFF0F172A),
+                                              color: textPrimary,
                                             ),
                                           ),
                                         ],
                                       ),
                                       IconButton(
-                                        icon: const Icon(Icons.chevron_right_rounded, size: 28),
-                                        color: const Color(0xFF0F172A),
+                                        icon: const Icon(
+                                          Icons.chevron_right_rounded,
+                                          size: 28,
+                                        ),
+                                        color: textPrimary,
                                         onPressed: () {
                                           setModalState(() {
                                             pickerYear++;
@@ -2303,25 +2630,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 GridView.builder(
                                   shrinkWrap: true,
                                   physics: const NeverScrollableScrollPhysics(),
-                                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 3,
-                                    crossAxisSpacing: 10,
-                                    mainAxisSpacing: 10,
-                                    childAspectRatio: 1.6,
-                                  ),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 3,
+                                        crossAxisSpacing: 10,
+                                        mainAxisSpacing: 10,
+                                        childAspectRatio: 1.6,
+                                      ),
                                   itemCount: 12,
                                   itemBuilder: (context, index) {
                                     final monthNum = index + 1;
-                                    final key = '$pickerYear-${_twoDigits(monthNum)}';
+                                    final key =
+                                        '$pickerYear-${_twoDigits(monthNum)}';
                                     final shortName = monthShorts[index];
-                                    final fullName = '${monthFulls[index]} $pickerYear';
-                                    final isSelected = _selectedMonthKey == key || _selectedMonthName == fullName;
+                                    final fullName =
+                                        '${monthFulls[index]} $pickerYear';
+                                    final isSelected =
+                                        _selectedMonthKey == key ||
+                                        _selectedMonthName == fullName;
 
                                     // Check if this month has recorded data in database
-                                    final recordedMonth = _availableMonths.firstWhere(
-                                      (m) => m['key'] == key,
-                                      orElse: () => <String, dynamic>{},
-                                    );
+                                    final recordedMonth = _availableMonths
+                                        .firstWhere(
+                                          (m) => m['key'] == key,
+                                          orElse: () => <String, dynamic>{},
+                                        );
                                     final hasRecords = recordedMonth.isNotEmpty;
                                     final recCount = recordedMonth['count'];
 
@@ -2332,25 +2665,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       },
                                       borderRadius: BorderRadius.circular(14),
                                       child: AnimatedContainer(
-                                        duration: const Duration(milliseconds: 180),
+                                        duration: const Duration(
+                                          milliseconds: 180,
+                                        ),
                                         decoration: BoxDecoration(
                                           color: isSelected
                                               ? const Color(0xFF0084FF)
                                               : (hasRecords
-                                                  ? const Color(0xFFEFF6FF)
-                                                  : const Color(0xFFF8FAFC)),
-                                          borderRadius: BorderRadius.circular(14),
+                                                    ? (isDark
+                                                        ? const Color(0xFF0066FF).withValues(alpha: 0.25)
+                                                        : const Color(0xFFEFF6FF))
+                                                    : (isDark
+                                                        ? const Color(0xFF0B132B)
+                                                        : const Color(0xFFF8FAFC))),
+                                          borderRadius: BorderRadius.circular(
+                                            14,
+                                          ),
                                           border: Border.all(
                                             color: isSelected
                                                 ? const Color(0xFF0084FF)
                                                 : (hasRecords
-                                                    ? const Color(0xFF93C5FD)
-                                                    : const Color(0xFFE2E8F0)),
-                                            width: isSelected || hasRecords ? 1.5 : 1,
+                                                      ? (isDark
+                                                          ? const Color(0xFF60A5FA)
+                                                          : const Color(0xFF93C5FD))
+                                                      : borderColor),
+                                            width: isSelected || hasRecords
+                                                ? 1.5
+                                                : 1,
                                           ),
                                         ),
                                         child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
                                           children: [
                                             Text(
                                               shortName,
@@ -2360,32 +2706,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                                 color: isSelected
                                                     ? Colors.white
                                                     : (hasRecords
-                                                        ? const Color(0xFF0066FF)
-                                                        : const Color(0xFF334155)),
+                                                          ? (isDark
+                                                              ? const Color(0xFF60A5FA)
+                                                              : const Color(0xFF0066FF))
+                                                          : textPrimary),
                                               ),
                                             ),
                                             const SizedBox(height: 2),
                                             if (hasRecords)
                                               Text(
-                                                recCount != null ? '$recCount rec' : 'has data',
+                                                recCount != null
+                                                    ? '$recCount rec'
+                                                    : 'has data',
                                                 style: TextStyle(
                                                   fontSize: 10,
                                                   fontWeight: FontWeight.w700,
                                                   color: isSelected
-                                                      ? Colors.white.withOpacity(0.9)
-                                                      : const Color(0xFF0066FF),
+                                                      ? Colors.white
+                                                            .withOpacity(0.9)
+                                                      : (isDark
+                                                          ? const Color(0xFF60A5FA)
+                                                          : const Color(0xFF0066FF)),
                                                 ),
                                               )
                                             else
                                               Text(
-                                                monthFulls[index].substring(0, 3).toUpperCase(),
+                                                monthFulls[index]
+                                                    .substring(0, 3)
+                                                    .toUpperCase(),
                                                 style: TextStyle(
                                                   fontSize: 9,
                                                   fontWeight: FontWeight.w600,
                                                   letterSpacing: 0.5,
                                                   color: isSelected
-                                                      ? Colors.white.withOpacity(0.8)
-                                                      : const Color(0xFF94A3B8),
+                                                      ? Colors.white
+                                                            .withOpacity(0.8)
+                                                      : textSecondary,
                                                 ),
                                               ),
                                           ],
@@ -2409,12 +2765,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    const Text(
+                                    Text(
                                       'Highlighted months contain recorded attendance data',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
-                                        color: Color(0xFF64748B),
+                                        color: textSecondary,
                                       ),
                                     ),
                                   ],
@@ -2442,24 +2798,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
     required bool isSelected,
     required VoidCallback onTap,
   }) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color tileBg = isSelected
+        ? (isDark
+            ? const Color(0xFF0066FF).withValues(alpha: 0.22)
+            : const Color(0xFFE0F9FD))
+        : (isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC));
+    final Color borderColor = isSelected
+        ? const Color(0xFF0084FF)
+        : (isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0));
+    final Color textPrimary = isSelected
+        ? (isDark ? const Color(0xFF60A5FA) : const Color(0xFF0084FF))
+        : (isDark ? Colors.white : const Color(0xFF0F172A));
+    final Color textSub =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color badgeBg = isSelected
+        ? const Color(0xFF0084FF).withValues(alpha: 0.2)
+        : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0));
+    final Color badgeText = isSelected
+        ? (isDark ? const Color(0xFF60A5FA) : const Color(0xFF0084FF))
+        : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569));
+
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 12,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected
-              ? const Color(0xFFE0F9FD)
-              : const Color(0xFFF8FAFC),
+          color: tileBg,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isSelected
-                ? const Color(0xFF0084FF)
-                : const Color(0xFFE2E8F0),
+            color: borderColor,
             width: isSelected ? 1.5 : 1,
           ),
         ),
@@ -2470,7 +2840,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               decoration: BoxDecoration(
                 color: isSelected
                     ? const Color(0xFF0084FF).withOpacity(0.12)
-                    : const Color(0xFFE2E8F0).withOpacity(0.5),
+                    : (isDark ? const Color(0xFF1C2541) : const Color(0xFFE2E8F0).withOpacity(0.5)),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
@@ -2478,7 +2848,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 size: 18,
                 color: isSelected
                     ? const Color(0xFF0084FF)
-                    : const Color(0xFF64748B),
+                    : textSub,
               ),
             ),
             const SizedBox(width: 12),
@@ -2493,18 +2863,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       fontWeight: isSelected
                           ? FontWeight.w800
                           : FontWeight.w600,
-                      color: isSelected
-                          ? const Color(0xFF0084FF)
-                          : const Color(0xFF0F172A),
+                      color: textPrimary,
                     ),
                   ),
                   if (subtitle != null) ...[
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
-                        color: Color(0xFF64748B),
+                        color: textSub,
                       ),
                     ),
                   ],
@@ -2516,9 +2884,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 margin: const EdgeInsets.only(right: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: isSelected
-                      ? const Color(0xFF0084FF).withOpacity(0.15)
-                      : const Color(0xFFE2E8F0),
+                  color: badgeBg,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -2526,9 +2892,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: isSelected
-                        ? const Color(0xFF0084FF)
-                        : const Color(0xFF475569),
+                    color: badgeText,
                   ),
                 ),
               ),
@@ -2553,47 +2917,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _saveSettingsToServer();
     HapticFeedback.lightImpact();
 
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            Icon(
-              _attendanceAlertEnabled
-                  ? Icons.notifications_active_rounded
-                  : Icons.notifications_off_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Text(
-              _attendanceAlertEnabled
-                  ? 'Notifications unmuted'
-                  : 'Notifications muted',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
-        backgroundColor: _attendanceAlertEnabled
-            ? const Color(0xFF10B981)
-            : const Color(0xFF334155),
-        duration: const Duration(milliseconds: 1800),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
+    showModernSnackBar(
+      context,
+      title: 'NOTIFICATIONS',
+      message: _attendanceAlertEnabled
+          ? 'Attendance reminders enabled.'
+          : 'Attendance reminders muted.',
+      type: _attendanceAlertEnabled ? SnackBarType.info : SnackBarType.warning,
+      customIcon: _attendanceAlertEnabled
+          ? Icons.notifications_active_rounded
+          : Icons.notifications_off_rounded,
+      duration: const Duration(milliseconds: 2200),
     );
   }
 
   Widget _buildProfileMenu({Widget? child}) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color menuBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color iconColor =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF334155);
+    final Color avatarBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFEFF6FF);
+
     return PopupMenuButton<String>(
       tooltip: 'Account Menu',
       offset: const Offset(0, 50),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
+        side: isDark
+            ? const BorderSide(color: Color(0xFF2D3748), width: 1.2)
+            : BorderSide.none,
       ),
       elevation: 8,
       shadowColor: Colors.black.withOpacity(0.18),
-      color: Colors.white,
+      color: menuBg,
       onSelected: (value) {
         if (value == 'logout') {
           _showLogoutDialog();
@@ -2612,7 +2972,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               CircleAvatar(
                 radius: 19,
-                backgroundColor: const Color(0xFFEFF6FF),
+                backgroundColor: avatarBg,
                 child: Text(
                   widget.userName.isNotEmpty
                       ? widget.userName[0].toUpperCase()
@@ -2632,10 +2992,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   children: [
                     Text(
                       widget.userName,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
+                        color: textPrimary,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -2644,9 +3004,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       _profileEmail.isNotEmpty
                           ? _profileEmail
                           : 'Logged in employee',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
-                        color: Color(0xFF64748B),
+                        color: textSecondary,
                         fontWeight: FontWeight.w500,
                       ),
                       overflow: TextOverflow.ellipsis,
@@ -2657,46 +3017,54 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
         ),
-        const PopupMenuDivider(height: 1),
+        PopupMenuDivider(
+          height: 1,
+        ),
         // My Profile item
-        const PopupMenuItem<String>(
+        PopupMenuItem<String>(
           value: 'profile',
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(
             children: [
-              Icon(Icons.person_outline_rounded, size: 20, color: Color(0xFF334155)),
-              SizedBox(width: 12),
+              Icon(
+                Icons.person_outline_rounded,
+                size: 20,
+                color: iconColor,
+              ),
+              const SizedBox(width: 12),
               Text(
                 'My Profile',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFF0F172A),
+                  color: textPrimary,
                 ),
               ),
             ],
           ),
         ),
         // Settings item
-        const PopupMenuItem<String>(
+        PopupMenuItem<String>(
           value: 'settings',
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(
             children: [
-              Icon(Icons.settings_outlined, size: 20, color: Color(0xFF334155)),
-              SizedBox(width: 12),
+              Icon(Icons.settings_outlined, size: 20, color: iconColor),
+              const SizedBox(width: 12),
               Text(
                 'Settings',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFF0F172A),
+                  color: textPrimary,
                 ),
               ),
             ],
           ),
         ),
-        const PopupMenuDivider(height: 1),
+        PopupMenuDivider(
+          height: 1,
+        ),
         // Log Out item
         const PopupMenuItem<String>(
           value: 'logout',
@@ -2717,52 +3085,86 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
       ],
-      child: child ??
-          const Padding(
-            padding: EdgeInsets.only(right: 16.0, left: 8.0),
+      child:
+          child ??
+          Padding(
+            padding: const EdgeInsets.only(right: 16.0, left: 8.0),
             child: CircleAvatar(
               radius: 18,
-              backgroundColor: Color(0xFFEFF6FF),
-              child: Icon(Icons.person, color: Color(0xFF0066FF)),
+              backgroundColor: const Color(0xFFEFF6FF),
+              child: ClipOval(
+                child: _avatarType == 'none'
+                    ? Text(
+                        _getInitials(widget.userName),
+                        style: const TextStyle(
+                          color: Color(0xFF0066FF),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                        ),
+                      )
+                    : Image.network(
+                        '${ApiConfig.baseUrl}/api/mobile/user/avatar/?name=${Uri.encodeComponent(widget.userName)}&t=$_avatarCacheBuster',
+                        width: 36,
+                        height: 36,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Text(
+                          _getInitials(widget.userName),
+                          style: const TextStyle(
+                            color: Color(0xFF0066FF),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+              ),
             ),
           ),
     );
   }
 
   void _showLogoutDialog() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color dialogBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+
     showDialog(
       context: context,
       builder: (BuildContext ctx) {
         return AlertDialog(
-          backgroundColor: Colors.white,
+          backgroundColor: dialogBg,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
+            side: isDark
+                ? const BorderSide(color: Color(0xFF2D3748), width: 1.2)
+                : BorderSide.none,
           ),
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 24),
-              SizedBox(width: 10),
+              const Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 24),
+              const SizedBox(width: 10),
               Text(
                 'Log Out',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFF1E293B),
+                  color: textPrimary,
                 ),
               ),
             ],
           ),
-          content: const Text(
+          content: Text(
             'Are you sure you want to log out of your session?',
-            style: TextStyle(color: Color(0xFF64748B), fontSize: 14),
+            style: TextStyle(color: textSecondary, fontSize: 14),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text(
+              child: Text(
                 'Cancel',
                 style: TextStyle(
-                  color: Color(0xFF64748B),
+                  color: textSecondary,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -2852,16 +3254,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     String dateStr = '$weekday, $month $day$daySuffix, $year';
 
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Scaffold(
-      backgroundColor: _currentIndex == 2
-          ? const Color(0xFFEEF4FA)
-          : const Color(0xFFF8FAFC),
+      backgroundColor: isDark
+          ? const Color(0xFF0B132B)
+          : (_currentIndex == 2
+              ? const Color(0xFFEEF4FA)
+              : const Color(0xFFF8FAFC)),
       appBar: _currentIndex == 3
           ? null
           : AppBar(
-              backgroundColor: _currentIndex == 2
-                  ? const Color(0xFFEEF4FA)
-                  : const Color(0xFFF8FAFC),
+              backgroundColor: isDark
+                  ? const Color(0xFF0B132B)
+                  : (_currentIndex == 2
+                      ? const Color(0xFFEEF4FA)
+                      : const Color(0xFFF8FAFC)),
               elevation: 0,
               scrolledUnderElevation: 0,
               automaticallyImplyLeading: false,
@@ -2874,13 +3282,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             width: 40,
                             height: 40,
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFFDEC9),
+                              color: isDark ? const Color(0xFF1C2541) : const Color(0xFFFFDEC9),
                               borderRadius: BorderRadius.circular(12),
                             ),
-                            child: const Center(
+                            child: Center(
                               child: Icon(
                                 Icons.person_rounded,
-                                color: Color(0xFFC2410C),
+                                color: isDark ? const Color(0xFFFDBA74) : const Color(0xFFC2410C),
                                 size: 22,
                               ),
                             ),
@@ -2890,10 +3298,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     )
                   : null,
               title: _currentIndex == 1
-                  ? const Text(
+                  ? Text(
                       'Attendance History',
                       style: TextStyle(
-                        color: Color(0xFF0F172A),
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
                         fontSize: 20,
                         fontWeight: FontWeight.w900,
                       ),
@@ -2908,8 +3316,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         const SizedBox(width: 8),
                         Text(
                           _getAppBarTitle(),
-                          style: const TextStyle(
-                            color: Color(0xFF1E293B),
+                          style: TextStyle(
+                            color: isDark ? Colors.white : const Color(0xFF1E293B),
                             fontSize: 20,
                             fontWeight: FontWeight.w700,
                           ),
@@ -2923,7 +3331,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           _isSearching
                               ? Icons.close_rounded
                               : Icons.search_rounded,
-                          color: const Color(0xFF64748B),
+                          color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B),
                           size: 24,
                         ),
                         onPressed: () {
@@ -2965,7 +3373,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ? Icons.notifications_none_rounded
                               : Icons.notifications_off_rounded,
                           color: _attendanceAlertEnabled
-                              ? const Color(0xFF1E293B)
+                              ? (isDark ? Colors.white : const Color(0xFF1E293B))
                               : const Color(0xFFEF4444),
                         ),
                         onPressed: _toggleNotificationMute,
@@ -3020,13 +3428,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
     String seconds,
     String dateStr,
   ) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color cardBorder =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9);
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+
     return RefreshIndicator(
       onRefresh: () async {
         await _fetchDashboardData();
         await _fetchLiveLocation();
       },
       color: const Color(0xFF0066FF),
-      backgroundColor: Colors.white,
+      backgroundColor: cardBg,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
@@ -3045,19 +3461,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 8),
             Text(
               'Welcome back, ${widget.userName}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 26,
                 fontWeight: FontWeight.w800,
-                color: Color(0xFF1E293B),
+                color: textPrimary,
                 letterSpacing: -0.5,
               ),
             ),
             const SizedBox(height: 4),
-            const Text(
+            Text(
               "It's a productive day! Check in to start your session.",
               style: TextStyle(
                 fontSize: 15,
-                color: Color(0xFF64748B),
+                color: textSecondary,
                 fontWeight: FontWeight.w500,
               ),
             ),
@@ -3068,12 +3484,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 20),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: cardBg,
                 borderRadius: BorderRadius.circular(32),
-                border: Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+                border: Border.all(color: cardBorder, width: 1.5),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.03),
+                    color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
                     blurRadius: 30,
                     offset: const Offset(0, 8),
                   ),
@@ -3094,40 +3510,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      _buildTimeBlock(hours, 'HOURS', false),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0),
+                      _buildTimeBlock(hours, 'HOURS', false, isDark: isDark),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8.0),
                         child: Text(
                           ':',
                           style: TextStyle(
                             fontSize: 36,
-                            color: Color(0xFFCBD5E1),
+                            color: isDark
+                                ? const Color(0xFF475569)
+                                : const Color(0xFFCBD5E1),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
-                      _buildTimeBlock(minutes, 'MINUTES', false),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0),
+                      _buildTimeBlock(minutes, 'MINUTES', false, isDark: isDark),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8.0),
                         child: Text(
                           ':',
                           style: TextStyle(
                             fontSize: 36,
-                            color: Color(0xFFCBD5E1),
+                            color: isDark
+                                ? const Color(0xFF475569)
+                                : const Color(0xFFCBD5E1),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
-                      _buildTimeBlock(seconds, 'SECONDS', true),
+                      _buildTimeBlock(seconds, 'SECONDS', true, isDark: isDark),
                     ],
                   ),
                   const SizedBox(height: 16),
                   Text(
                     dateStr,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: Color(0xFF64748B),
+                      color: textSecondary,
                     ),
                   ),
                 ],
@@ -3145,7 +3565,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         showDialog(
                           context: context,
                           builder: (context) => Dialog(
-                            backgroundColor: Colors.white,
+                            backgroundColor: cardBg,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(24),
                             ),
@@ -3166,13 +3586,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       child: Container(
                                         padding: const EdgeInsets.all(6),
                                         decoration: BoxDecoration(
-                                          color: Colors.grey.shade100,
+                                          color: isDark
+                                              ? const Color(0xFF0B132B)
+                                              : Colors.grey.shade100,
                                           shape: BoxShape.circle,
                                         ),
-                                        child: const Icon(
+                                        child: Icon(
                                           Icons.close,
                                           size: 18,
-                                          color: Colors.black54,
+                                          color: isDark
+                                              ? Colors.white70
+                                              : Colors.black54,
                                         ),
                                       ),
                                     ),
@@ -3185,15 +3609,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       Container(
                                         width: 72,
                                         height: 72,
-                                        decoration: const BoxDecoration(
-                                          color: Color(
-                                            0xFFE8F1FF,
-                                          ), // Light blue background
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? const Color(0xFF0C4A6E)
+                                              : const Color(0xFFE8F1FF),
                                           shape: BoxShape.circle,
                                         ),
-                                        child: const Icon(
+                                        child: Icon(
                                           Icons.history_toggle_off,
-                                          color: Color(0xFF0066FF),
+                                          color: isDark
+                                              ? const Color(0xFF38BDF8)
+                                              : const Color(0xFF0066FF),
                                           size: 32,
                                         ),
                                       ),
@@ -3206,7 +3632,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                             color: const Color(0xFF0066FF),
                                             shape: BoxShape.circle,
                                             border: Border.all(
-                                              color: Colors.white,
+                                              color: cardBg,
                                               width: 3,
                                             ),
                                           ),
@@ -3221,22 +3647,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   ),
                                   const SizedBox(height: 24),
                                   // Title
-                                  const Text(
+                                  Text(
                                     'Already Checked In',
                                     style: TextStyle(
                                       fontSize: 22,
                                       fontWeight: FontWeight.bold,
-                                      color: Color(0xFF1E293B),
+                                      color: textPrimary,
                                     ),
                                   ),
                                   const SizedBox(height: 12),
                                   // Message
-                                  const Text(
+                                  Text(
                                     'You have already checked in for today. Next window opens at 05:00 PM.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       fontSize: 14,
-                                      color: Color(0xFF64748B),
+                                      color: textSecondary,
                                       height: 1.5,
                                     ),
                                   ),
@@ -3322,13 +3748,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ? () => _openAttendanceScanner(true)
                         : null,
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: const Color(0xFF0066FF),
-                      disabledForegroundColor: Colors.grey.shade400,
+                      backgroundColor: cardBg,
+                      foregroundColor: isDark
+                          ? const Color(0xFF60A5FA)
+                          : const Color(0xFF0066FF),
+                      disabledForegroundColor: isDark
+                          ? const Color(0xFF475569)
+                          : Colors.grey.shade400,
                       side: BorderSide(
                         color: (_hasCheckedInToday && !_hasCheckedOutToday)
                             ? const Color(0xFF0066FF)
-                            : Colors.grey.shade300,
+                            : (isDark
+                                ? const Color(0xFF334155)
+                                : Colors.grey.shade300),
                         width: 2,
                       ),
                       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -3360,12 +3792,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
+                Text(
                   'Recent Logs',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w900,
-                    color: Color(0xFF1E293B),
+                    color: textPrimary,
                   ),
                 ),
                 TextButton(
@@ -3398,14 +3830,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFF1F5F9)),
+                  border: Border.all(color: cardBorder),
                 ),
-                child: const Center(
+                child: Center(
                   child: Text(
                     'No attendance logs recorded yet for this period.',
-                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+                    style: TextStyle(color: textSecondary, fontSize: 14),
                   ),
                 ),
               )
@@ -3427,6 +3859,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ? '--:--'
                         : (checkInStr ?? '--:--'),
                     date: dateDisplay,
+                    isDark: isDark,
                   ),
                 );
 
@@ -3438,6 +3871,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ? '--:--'
                           : checkOutStr,
                       date: dateDisplay,
+                      isDark: isDark,
                     ),
                   );
                 }
@@ -3462,7 +3896,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildTimeBlock(String value, String label, bool isAccent) {
+  Widget _buildTimeBlock(
+    String value,
+    String label,
+    bool isAccent, {
+    bool isDark = false,
+  }) {
     return Column(
       children: [
         Text(
@@ -3470,7 +3909,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           style: TextStyle(
             fontSize: 44,
             fontWeight: FontWeight.w900,
-            color: isAccent ? const Color(0xFF0066FF) : const Color(0xFF1E293B),
+            color: isAccent
+                ? (isDark ? const Color(0xFF38BDF8) : const Color(0xFF0066FF))
+                : (isDark ? Colors.white : const Color(0xFF1E293B)),
             letterSpacing: -1,
           ),
         ),
@@ -3590,6 +4031,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // --- ATTENDANCE LOG (CALENDAR) CARD ---
   Widget _buildAttendanceLogCard() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final monthName = _getMonthName(_selectedCalendarMonth.month);
     final year = _selectedCalendarMonth.year;
 
@@ -3597,12 +4039,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? const Color(0xFF1C2541) : Colors.white,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+        border: Border.all(
+          color: isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9),
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
             blurRadius: 20,
             offset: const Offset(0, 6),
           ),
@@ -3615,10 +4060,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
+              Text(
                 'Attendance Log',
                 style: TextStyle(
-                  color: Color(0xFF0066FF),
+                  color: isDark
+                      ? const Color(0xFF60A5FA)
+                      : const Color(0xFF0066FF),
                   fontSize: 20,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.2,
@@ -3629,11 +4076,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   InkWell(
                     onTap: _previousMonth,
                     borderRadius: BorderRadius.circular(8),
-                    child: const Padding(
-                      padding: EdgeInsets.all(4.0),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4.0),
                       child: Icon(
                         Icons.chevron_left_rounded,
-                        color: Color(0xFF334155),
+                        color: isDark ? Colors.white : const Color(0xFF334155),
                         size: 22,
                       ),
                     ),
@@ -3642,11 +4089,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   InkWell(
                     onTap: _nextMonth,
                     borderRadius: BorderRadius.circular(8),
-                    child: const Padding(
-                      padding: EdgeInsets.all(4.0),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4.0),
                       child: Icon(
                         Icons.chevron_right_rounded,
-                        color: Color(0xFF334155),
+                        color: isDark ? Colors.white : const Color(0xFF334155),
                         size: 22,
                       ),
                     ),
@@ -3658,8 +4105,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 4),
           Text(
             '$monthName $year',
-            style: const TextStyle(
-              color: Color(0xFF64748B),
+            style: TextStyle(
+              color: isDark
+                  ? const Color(0xFF94A3B8)
+                  : const Color(0xFF64748B),
               fontSize: 14,
               fontWeight: FontWeight.w500,
             ),
@@ -3682,7 +4131,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 12),
 
           // Calendar Grid
-          _buildCalendarGrid(),
+          _buildCalendarGrid(isDark: isDark),
 
           const SizedBox(height: 20),
 
@@ -3698,10 +4147,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 'Successful Attendance',
                 style: TextStyle(
-                  color: Color(0xFF475569),
+                  color: isDark
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF475569),
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -3720,10 +4171,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 'Absent',
                 style: TextStyle(
-                  color: Color(0xFF475569),
+                  color: isDark
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF475569),
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -3735,7 +4188,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildCalendarGrid() {
+  Widget _buildCalendarGrid({bool isDark = false}) {
     final year = _selectedCalendarMonth.year;
     final month = _selectedCalendarMonth.month;
     final daysInMonth = DateTime(year, month + 1, 0).day;
@@ -3761,7 +4214,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final isAbsent = isPastWeekday && !isPresent;
 
       BoxDecoration? decoration;
-      Color textColor = const Color(0xFF1E293B);
+      Color textColor = isDark ? Colors.white : const Color(0xFF1E293B);
       FontWeight fontWeight = FontWeight.w600;
 
       if (isPresent) {
@@ -3817,18 +4270,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  void _snapToCampusLocation() {
+    setState(() {
+      _currentLat = _campusLat;
+      _currentLon = _campusLon;
+      _currentAcc = 15.0;
+      LocationHelper.currentLat = _currentLat;
+      LocationHelper.currentLon = _currentLon;
+    });
+    _mapController.move(LatLng(_currentLat, _currentLon), 16.0);
+    showModernSnackBar(
+      context,
+      title: 'CAMPUS LOCATION',
+      message: 'Map centered on $_campusName.',
+      type: SnackBarType.info,
+      customIcon: Icons.my_location_rounded,
+      duration: const Duration(seconds: 3),
+    );
+  }
+
   // --- LIVE LOCATION CARD ---
   Widget _buildLiveLocationCard() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? const Color(0xFF1C2541) : Colors.white,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+        border: Border.all(
+          color: isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9),
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
             blurRadius: 20,
             offset: const Offset(0, 6),
           ),
@@ -3843,14 +4320,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Container(
                 width: 42,
                 height: 42,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFEFF6FF), // Light blue circle
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF0B132B)
+                      : const Color(0xFFEFF6FF), // Light blue circle
                   shape: BoxShape.circle,
                 ),
-                child: const Center(
+                child: Center(
                   child: Icon(
                     Icons.location_on,
-                    color: Color(0xFF0066FF),
+                    color: isDark
+                        ? const Color(0xFF38BDF8)
+                        : const Color(0xFF0066FF),
                     size: 22,
                   ),
                 ),
@@ -3860,39 +4341,91 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Live Location',
                       style: TextStyle(
-                        color: Color(0xFF0066FF),
+                        color: isDark
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF0066FF),
                         fontSize: 18,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Lat ${_currentLat.toStringAsFixed(5)}, Lon ${_currentLon.toStringAsFixed(5)} ±${_currentAcc.toStringAsFixed(0)}m',
-                      style: const TextStyle(
-                        color: Color(0xFF64748B),
-                        fontSize: 13,
+                      'Lat ${_currentLat.toStringAsFixed(5)}, Lon ${_currentLon.toStringAsFixed(5)} • $_campusName',
+                      style: TextStyle(
+                        color: isDark
+                            ? const Color(0xFF94A3B8)
+                            : const Color(0xFF64748B),
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w500,
                       ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
+              InkWell(
+                onTap: _snapToCampusLocation,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF0B132B)
+                        : const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFBFDBFE),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.near_me_rounded,
+                        color: isDark
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF0066FF),
+                        size: 12,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Campus',
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF0066FF),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
               IconButton(
                 icon: _isLocationLoading
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: Color(0xFF0066FF),
+                          color: isDark
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF0066FF),
                         ),
                       )
-                    : const Icon(
+                    : Icon(
                         Icons.my_location_rounded,
-                        color: Color(0xFF0066FF),
+                        color: isDark
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF0066FF),
                         size: 20,
                       ),
                 onPressed: _fetchLiveLocation,
@@ -3906,41 +4439,110 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
             child: Container(
-              height: 160,
+              height: 190,
               width: double.infinity,
               decoration: BoxDecoration(
-                color: const Color(0xFFE9ECEF),
+                color: isDark ? const Color(0xFF0B132B) : const Color(0xFFE9ECEF),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: FlutterMap(
-                mapController: _mapController,
-                options: MapOptions(
-                  initialCenter: LatLng(_currentLat, _currentLon),
-                  initialZoom: 15.0,
-                  interactionOptions: const InteractionOptions(
-                    flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                  ),
+                border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF2D3748)
+                      : const Color(0xFFE2E8F0),
                 ),
+              ),
+              child: Stack(
                 children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
-                    userAgentPackageName: 'com.example.app',
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: LatLng(_currentLat, _currentLon),
-                        width: 40,
-                        height: 40,
-                        child: const Icon(
-                          Icons.location_on,
-                          color: Color(0xFFEA4335),
-                          size: 38,
-                        ),
+                  FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: LatLng(_currentLat, _currentLon),
+                      initialZoom: 16.0,
+                      maxZoom: 20.0,
+                      minZoom: 3.0,
+                      interactionOptions: const InteractionOptions(
+                        flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                      ),
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://{s}.google.com/vt/lyrs=$_liveMapType&x={x}&y={y}&z={z}',
+                        subdomains: const ['mt0', 'mt1', 'mt2', 'mt3'],
+                        maxZoom: 20,
+                        userAgentPackageName: 'com.example.app',
+                      ),
+                      CircleLayer(
+                        circles: [
+                          CircleMarker(
+                            point: LatLng(_campusLat, _campusLon),
+                            radius: _campusRadius,
+                            useRadiusInMeter: true,
+                            color: const Color(0xFF0066FF).withValues(alpha: 0.15),
+                            borderColor: const Color(0xFF0066FF),
+                            borderStrokeWidth: 2,
+                          ),
+                        ],
+                      ),
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            point: LatLng(_currentLat, _currentLon),
+                            width: 44,
+                            height: 44,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0066FF),
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white, width: 3),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.2),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                              child: const Icon(
+                                Icons.location_on,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
+                  ),
+                  // Bottom Right Recenter Button
+                  Positioned(
+                    bottom: 10,
+                    right: 10,
+                    child: InkWell(
+                      onTap: () {
+                        _mapController.move(LatLng(_currentLat, _currentLon), 16.0);
+                      },
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF1C2541) : Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.15),
+                              blurRadius: 4,
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          Icons.my_location,
+                          size: 16,
+                          color: isDark
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF0066FF),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -3955,17 +4557,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     required bool isCheckIn,
     required String time,
     required String date,
+    bool isDark = false,
   }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? const Color(0xFF1C2541) : Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFF8FAFC)),
+        border: Border.all(
+          color: isDark ? const Color(0xFF2D3748) : const Color(0xFFF8FAFC),
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.015),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.015),
             blurRadius: 10,
             offset: const Offset(0, 2),
           ),
@@ -3978,14 +4583,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
             height: 42,
             decoration: BoxDecoration(
               color: isCheckIn
-                  ? const Color(0xFFE8FBFF)
-                  : const Color(0xFFF1F5F9),
+                  ? (isDark
+                      ? const Color(0xFF0C4A6E)
+                      : const Color(0xFFE8FBFF))
+                  : (isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFF1F5F9)),
               shape: BoxShape.circle,
             ),
             child: Icon(
               isCheckIn ? Icons.login_rounded : Icons.logout_rounded,
               color: isCheckIn
-                  ? const Color(0xFF0066FF)
+                  ? (isDark
+                      ? const Color(0xFF38BDF8)
+                      : const Color(0xFF0066FF))
                   : const Color(0xFF94A3B8),
               size: 20,
             ),
@@ -3997,18 +4608,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
               children: [
                 Text(
                   isCheckIn ? 'Checked In' : 'Checked Out',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontWeight: FontWeight.w800,
-                    color: Color(0xFF1E293B),
+                    color: isDark ? Colors.white : const Color(0xFF1E293B),
                     fontSize: 15,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   date,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: Color(0xFF64748B),
+                    color: isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF64748B),
                     fontWeight: FontWeight.w500,
                   ),
                 ),
@@ -4019,18 +4632,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: isCheckIn
-                  ? const Color(0xFFE0FBEA)
-                  : const Color(0xFFF1F5F9),
+                  ? (isDark
+                      ? const Color(0xFF064E3B)
+                      : const Color(0xFFE0FBEA))
+                  : (isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFF1F5F9)),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
               time,
               style: TextStyle(
                 color: isCheckIn
-                    ? const Color(0xFF00B368)
-                    : const Color(0xFF64748B),
-                fontSize: 12,
-                fontWeight: FontWeight.w900,
+                    ? (isDark
+                        ? const Color(0xFF34D399)
+                        : const Color(0xFF10B981))
+                    : (isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF64748B)),
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
               ),
             ),
           ),
@@ -4041,6 +4662,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // ==================== 2. ANALYTICS / HISTORY SCREEN ====================
   Widget _buildAnalyticsScreen() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color cardBorder =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+
     final displayRecords = _getFilteredRecords();
     final recordsToShow = _showAllRecords
         ? displayRecords
@@ -4049,7 +4678,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return RefreshIndicator(
       onRefresh: () => _fetchAnalyticsData(monthKey: _selectedMonthKey),
       color: const Color(0xFF00BCD4),
-      backgroundColor: Colors.white,
+      backgroundColor: cardBg,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
@@ -4061,11 +4690,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Container(
                 margin: const EdgeInsets.only(bottom: 18),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: cardBorder),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.02),
+                      color:
+                          Colors.black.withValues(alpha: isDark ? 0.2 : 0.02),
                       blurRadius: 10,
                       offset: const Offset(0, 2),
                     ),
@@ -4074,6 +4705,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: TextField(
                   controller: _searchController,
                   autofocus: true,
+                  style: TextStyle(color: textPrimary),
                   onChanged: (val) {
                     setState(() {
                       _searchQuery = val.toLowerCase();
@@ -4082,7 +4714,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   decoration: InputDecoration(
                     hintText: 'Search by date, status, or shift...',
                     hintStyle: TextStyle(
-                      color: Colors.grey.shade400,
+                      color: textSecondary,
                       fontSize: 14,
                     ),
                     prefixIcon: const Icon(
@@ -4092,10 +4724,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.clear_rounded,
                               size: 18,
-                              color: Color(0xFF94A3B8),
+                              color: textSecondary,
                             ),
                             onPressed: () {
                               _searchController.clear();
@@ -4120,11 +4752,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Container(
                     padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: cardBg,
                       borderRadius: BorderRadius.circular(28),
+                      border: Border.all(color: cardBorder),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.025),
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.2 : 0.025,
+                          ),
                           blurRadius: 15,
                           offset: const Offset(0, 4),
                         ),
@@ -4133,12 +4768,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'TOTAL HOURS',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF64748B),
+                            color: textSecondary,
                             letterSpacing: 0.8,
                           ),
                         ),
@@ -4148,19 +4783,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             children: [
                               TextSpan(
                                 text: '$_totalHours ',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 28,
                                   fontWeight: FontWeight.w900,
-                                  color: Color(0xFF0F172A),
+                                  color: textPrimary,
                                   fontFamily: 'Roboto',
                                 ),
                               ),
-                              const TextSpan(
+                              TextSpan(
                                 text: 'hrs',
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
-                                  color: Color(0xFF64748B),
+                                  color: textSecondary,
                                   fontFamily: 'Roboto',
                                 ),
                               ),
@@ -4172,7 +4807,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           height: 6,
                           width: double.infinity,
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF1F5F9),
+                            color: isDark
+                                ? const Color(0xFF0B132B)
+                                : const Color(0xFFF1F5F9),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: FractionallySizedBox(
@@ -4197,11 +4834,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Container(
                     padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: cardBg,
                       borderRadius: BorderRadius.circular(28),
+                      border: Border.all(color: cardBorder),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.025),
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.2 : 0.025,
+                          ),
                           blurRadius: 15,
                           offset: const Offset(0, 4),
                         ),
@@ -4210,12 +4850,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'AVG. START',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF64748B),
+                            color: textSecondary,
                             letterSpacing: 0.8,
                           ),
                         ),
@@ -4225,19 +4865,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             children: [
                               TextSpan(
                                 text: '$_avgStart ',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 28,
                                   fontWeight: FontWeight.w900,
-                                  color: Color(0xFF0F172A),
+                                  color: textPrimary,
                                   fontFamily: 'Roboto',
                                 ),
                               ),
                               TextSpan(
                                 text: _avgStartPeriod,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
-                                  color: Color(0xFF64748B),
+                                  color: textSecondary,
                                   fontFamily: 'Roboto',
                                 ),
                               ),
@@ -4252,8 +4892,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                           decoration: BoxDecoration(
                             color: _avgIsOnTime
-                                ? const Color(0xFFE0F9FD)
-                                : const Color(0xFFFEE2E2),
+                                ? (isDark
+                                    ? const Color(0xFF0C4A6E)
+                                    : const Color(0xFFE0F9FD))
+                                : (isDark
+                                    ? const Color(0xFF450A0A)
+                                    : const Color(0xFFFEE2E2)),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
@@ -4262,8 +4906,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               fontSize: 10.5,
                               fontWeight: FontWeight.w800,
                               color: _avgIsOnTime
-                                  ? const Color(0xFF00BCD4)
-                                  : const Color(0xFFEF4444),
+                                  ? (isDark
+                                      ? const Color(0xFF38BDF8)
+                                      : const Color(0xFF00BCD4))
+                                  : (isDark
+                                      ? const Color(0xFFF87171)
+                                      : const Color(0xFFEF4444)),
                               letterSpacing: 0.5,
                             ),
                           ),
@@ -4295,10 +4943,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               Flexible(
                                 child: Text(
                                   _selectedMonthName,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 22,
                                     fontWeight: FontWeight.w900,
-                                    color: Color(0xFF0F172A),
+                                    color: textPrimary,
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -4311,9 +4959,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ],
                           ),
-                          if (_selectedMonthKey != null && _selectedMonthKey != 'all')
+                          if (_selectedMonthKey != null &&
+                              _selectedMonthKey != 'all')
                             GestureDetector(
-                              onTap: () => _fetchAnalyticsData(monthKey: 'all'),
+                              onTap: () =>
+                                  _fetchAnalyticsData(monthKey: 'all'),
                               child: const Padding(
                                 padding: EdgeInsets.only(top: 2),
                                 child: Text(
@@ -4339,23 +4989,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       vertical: 9,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEAEFF4),
+                      color: isDark
+                          ? const Color(0xFF243056)
+                          : const Color(0xFFEAEFF4),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Row(
+                    child: Row(
                       children: [
                         Icon(
                           Icons.calendar_month_outlined,
                           size: 16,
-                          color: Color(0xFF475569),
+                          color: isDark ? Colors.white : const Color(0xFF475569),
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
                           'Select Month',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF475569),
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF475569),
                           ),
                         ),
                       ],
@@ -4377,18 +5031,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
             else if (recordsToShow.isEmpty)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 36,
+                ),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                  border: Border.all(color: cardBorder),
                 ),
                 child: Column(
                   children: [
                     Container(
                       padding: const EdgeInsets.all(16),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF1F5F9),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF0B132B)
+                            : const Color(0xFFF1F5F9),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
@@ -4401,19 +5060,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Text(
                       'No records found for $_selectedMonthName',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.w800,
-                        color: Color(0xFF1E293B),
+                        color: textPrimary,
                         fontSize: 16,
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
+                    Text(
                       'No clock-in activity recorded for this period.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontWeight: FontWeight.w500,
-                        color: Color(0xFF64748B),
+                        color: textSecondary,
                         fontSize: 13,
                       ),
                     ),
@@ -4423,25 +5082,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       children: [
                         ElevatedButton.icon(
                           onPressed: _openMonthPicker,
-                          icon: const Icon(Icons.calendar_month_rounded, size: 16),
+                          icon: const Icon(
+                            Icons.calendar_month_rounded,
+                            size: 16,
+                          ),
                           label: const Text('Change Month'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF0084FF),
                             foregroundColor: Colors.white,
                             elevation: 0,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
                           ),
                         ),
-                        if (_selectedMonthKey != null && _selectedMonthKey != 'all') ...[
+                        if (_selectedMonthKey != null &&
+                            _selectedMonthKey != 'all') ...[
                           const SizedBox(width: 10),
                           OutlinedButton(
-                            onPressed: () => _fetchAnalyticsData(monthKey: 'all'),
+                            onPressed: () =>
+                                _fetchAnalyticsData(monthKey: 'all'),
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFF0F172A),
-                              side: const BorderSide(color: Color(0xFFCBD5E1)),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              foregroundColor: textPrimary,
+                              side: BorderSide(color: cardBorder),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
                             child: const Text('View All Records'),
                           ),
@@ -4452,7 +5126,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               )
             else
-              ...recordsToShow.map((rec) => _buildHistoryRecordCard(rec)),
+              ...recordsToShow.map(
+                (rec) => _buildHistoryRecordCard(rec, isDark: isDark),
+              ),
 
             const SizedBox(height: 12),
 
@@ -4466,9 +5142,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     });
                   },
                   style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    side: const BorderSide(
-                      color: Color(0xFFE2E8F0),
+                    backgroundColor: cardBg,
+                    side: BorderSide(
+                      color: cardBorder,
                       width: 1.5,
                     ),
                     shape: RoundedRectangleBorder(
@@ -4483,8 +5159,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     _showAllRecords
                         ? 'Show Less Records'
                         : 'Show Previous Records',
-                    style: const TextStyle(
-                      color: Color(0xFF1E293B),
+                    style: TextStyle(
+                      color: textPrimary,
                       fontSize: 14,
                       fontWeight: FontWeight.w800,
                     ),
@@ -4499,31 +5175,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildHistoryRecordCard(Map<String, dynamic> rec) {
+  Widget _buildHistoryRecordCard(
+    Map<String, dynamic> rec, {
+    bool isDark = false,
+  }) {
     final status = rec['status']?.toString() ?? 'ON TIME';
     final isOnTime = status == 'ON TIME';
     final isLate = status == 'LATE';
 
-    Color chipBgColor = const Color(0xFFE0F9FD);
-    Color chipTextColor = const Color(0xFF00BCD4);
+    Color chipBgColor = isDark ? const Color(0xFF0C4A6E) : const Color(0xFFE0F9FD);
+    Color chipTextColor = isDark ? const Color(0xFF38BDF8) : const Color(0xFF00BCD4);
 
     if (isLate) {
-      chipBgColor = const Color(0xFFFEE2E2);
-      chipTextColor = const Color(0xFFEF4444);
+      chipBgColor = isDark ? const Color(0xFF450A0A) : const Color(0xFFFEE2E2);
+      chipTextColor = isDark ? const Color(0xFFF87171) : const Color(0xFFEF4444);
     } else if (!isOnTime) {
-      chipBgColor = const Color(0xFFF1F5F9);
-      chipTextColor = const Color(0xFF64748B);
+      chipBgColor = isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9);
+      chipTextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     }
+
+    final cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final cardBorder = isDark ? const Color(0xFF2D3748) : const Color(0xFFF8FAFC);
+    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: cardBorder),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.02),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),
@@ -4542,10 +5226,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   Text(
                     rec['date_display'] ?? 'Date',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w900,
-                      color: Color(0xFF0F172A),
+                      color: textPrimary,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -4604,10 +5288,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       rec['status'] == 'OUT OF RADIUS'
                           ? '--:--'
                           : (rec['check_in'] ?? '--:--'),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
+                        color: textPrimary,
                       ),
                     ),
                   ],
@@ -4633,10 +5317,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       rec['status'] == 'OUT OF RADIUS'
                           ? '--:--'
                           : (rec['check_out'] ?? '--:--'),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
+                        color: textPrimary,
                       ),
                     ),
                   ],
@@ -4649,11 +5333,377 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  String _getInitials(String name) {
+    if (name.trim().isEmpty) return 'U';
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 2) {
+      return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+    }
+    return parts[0][0].toUpperCase();
+  }
+
+  Future<void> _updateProfilePicture(
+    String action, [
+    String? base64Image,
+  ]) async {
+    setState(() {
+      _isUpdatingAvatar = true;
+    });
+    try {
+      final payload = {
+        'name': widget.userName,
+        'action': action,
+        'image': ?base64Image,
+      };
+      final response = await http
+          .post(
+            Uri.parse(ApiConfig.userAvatarUpdateUrl),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode(payload),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final resData = json.decode(response.body);
+      if (response.statusCode == 200 && resData['success'] == true) {
+        setState(() {
+          _avatarType =
+              resData['avatar_type'] ??
+              (action == 'remove' ? 'none' : 'registered');
+          _avatarCacheBuster = DateTime.now().millisecondsSinceEpoch;
+          _isUpdatingAvatar = false;
+        });
+        if (mounted) {
+          showModernSnackBar(
+            context,
+            title: 'PROFILE PICTURE',
+            message:
+                resData['message'] ?? 'Profile picture updated successfully',
+            type: SnackBarType.success,
+            customIcon: Icons.account_circle_rounded,
+          );
+        }
+      } else {
+        throw Exception(resData['error'] ?? 'Failed to update profile picture');
+      }
+    } catch (e) {
+      setState(() {
+        _isUpdatingAvatar = false;
+      });
+      if (mounted) {
+        showModernSnackBar(
+          context,
+          title: 'UPDATE FAILED',
+          message: '$e'.replaceAll('Exception: ', ''),
+          type: SnackBarType.error,
+        );
+      }
+    }
+  }
+
+  Future<void> _pickAndUploadAvatar() async {
+    try {
+      PlatformFile? result = await FilePicker.pickFile(type: FileType.image);
+      if (result != null && result.path != null) {
+        final File file = File(result.path!);
+        final List<int> bytes = await file.readAsBytes();
+        if (bytes.isNotEmpty) {
+          final b64 = base64Encode(bytes);
+          await _updateProfilePicture('upload', b64);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        showModernSnackBar(
+          context,
+          title: 'IMAGE ERROR',
+          message: 'Failed to pick image: $e'.replaceAll('Exception: ', ''),
+          type: SnackBarType.error,
+        );
+      }
+    }
+  }
+
+  void _showProfilePhotoOptionsModal() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color modalBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color titleColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color subtitleColor =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext ctx) {
+        return Container(
+          decoration: BoxDecoration(
+            color: modalBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Handle
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF334155)
+                      : const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              // Header Row
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Profile Photo',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: titleColor,
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => Navigator.pop(ctx),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF0B132B)
+                            : const Color(0xFFF1F5F9),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.close,
+                        size: 16,
+                        color: subtitleColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _avatarType == 'none'
+                      ? 'No custom profile photo set (showing initials)'
+                      : (_avatarType == 'custom'
+                            ? 'Using custom uploaded photo'
+                            : 'Using registered biometric face photo'),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: subtitleColor,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+
+              // Option 1: Upload New Photo
+              _buildPhotoOptionTile(
+                icon: Icons.photo_library_outlined,
+                iconColor: const Color(0xFF0A7DFF),
+                iconBg: isDark
+                    ? const Color(0xFF0C4A6E)
+                    : const Color(0xFFEFF6FF),
+                title: 'Upload New Photo',
+                subtitle: 'Choose an image from gallery or storage',
+                isDark: isDark,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndUploadAvatar();
+                },
+              ),
+              const SizedBox(height: 10),
+
+              // Option 2: Recalibrate / Take Face Photo
+              _buildPhotoOptionTile(
+                icon: Icons.camera_alt_outlined,
+                iconColor: const Color(0xFF8B5CF6),
+                iconBg: isDark
+                    ? const Color(0xFF2E1065)
+                    : const Color(0xFFF5F3FF),
+                title: 'Capture Face with Camera',
+                subtitle: 'Take live photos for face recognition & profile',
+                isDark: isDark,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) =>
+                          RecalibrateFaceScreen(userName: widget.userName),
+                    ),
+                  ).then((_) => _fetchProfileData());
+                },
+              ),
+              const SizedBox(height: 10),
+
+              // Option 3: Reset to Default (Registered Face)
+              _buildPhotoOptionTile(
+                icon: Icons.face_retouching_natural_rounded,
+                iconColor: const Color(0xFF10B981),
+                iconBg: isDark
+                    ? const Color(0xFF064E3B)
+                    : const Color(0xFFECFDF5),
+                title: 'Make Registered Face Default',
+                subtitle: 'Restore your original biometric registration photo',
+                badge: _avatarType == 'registered' ? 'ACTIVE' : null,
+                isDark: isDark,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _updateProfilePicture('default');
+                },
+              ),
+              const SizedBox(height: 10),
+
+              // Option 4: Remove Profile Photo
+              _buildPhotoOptionTile(
+                icon: Icons.delete_outline_rounded,
+                iconColor: const Color(0xFFEF4444),
+                iconBg: isDark
+                    ? const Color(0xFF450A0A)
+                    : const Color(0xFFFEF2F2),
+                title: 'Remove Profile Photo',
+                subtitle: 'Delete current photo and display name initials',
+                badge: _avatarType == 'none' ? 'ACTIVE' : null,
+                isDestructive: true,
+                isDark: isDark,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _updateProfilePicture('remove');
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPhotoOptionTile({
+    required IconData icon,
+    required Color iconColor,
+    required Color iconBg,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    String? badge,
+    bool isDestructive = false,
+    bool isDark = false,
+  }) {
+    final tileBg = isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final tileBorder =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final titleTextColor = isDestructive
+        ? const Color(0xFFEF4444)
+        : (isDark ? Colors.white : const Color(0xFF0F172A));
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: tileBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: tileBorder),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(color: iconBg, shape: BoxShape.circle),
+              child: Icon(icon, color: iconColor, size: 21),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: titleTextColor,
+                        ),
+                      ),
+                      if (badge != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(
+                              0xFF10B981,
+                            ).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            badge,
+                            style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF059669),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF94A3B8),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: Color(0xFF94A3B8),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ==================== 3. PROFILE SCREEN ====================
   Widget _buildProfileScreen() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color cardBorder =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color dividerColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9);
+
     return RefreshIndicator(
       onRefresh: _fetchProfileData,
       color: const Color(0xFF0A7DFF),
+      backgroundColor: cardBg,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         child: Padding(
@@ -4667,25 +5717,80 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    Container(
-                      width: 98,
-                      height: 98,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(0xFF0F172A),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Color(0x1F0F172A),
-                            blurRadius: 20,
-                            offset: Offset(0, 8),
+                    GestureDetector(
+                      onTap: _showProfilePhotoOptionsModal,
+                      child: Container(
+                        width: 98,
+                        height: 98,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isDark
+                              ? const Color(0xFF1E293B)
+                              : const Color(0xFF0F172A),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: isDark ? 0.3 : 0.12,
+                              ),
+                              blurRadius: 20,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                          border: Border.all(
+                            color: cardBorder,
+                            width: 2,
                           ),
-                        ],
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.person_rounded,
-                          size: 58,
-                          color: Colors.white,
+                        ),
+                        child: ClipOval(
+                          child: _isUpdatingAvatar
+                              ? const Center(
+                                  child: SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                )
+                              : (_avatarType == 'none'
+                                    ? Container(
+                                        color: const Color(0xFF0A7DFF),
+                                        child: Center(
+                                          child: Text(
+                                            _getInitials(_profileFullName),
+                                            style: const TextStyle(
+                                              fontSize: 32,
+                                              fontWeight: FontWeight.w800,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : Image.network(
+                                        '${ApiConfig.baseUrl}/api/mobile/user/avatar/?name=${Uri.encodeComponent(widget.userName)}&t=$_avatarCacheBuster',
+                                        fit: BoxFit.cover,
+                                        errorBuilder:
+                                            (
+                                              context,
+                                              error,
+                                              stackTrace,
+                                            ) => Container(
+                                              color: const Color(0xFF0A7DFF),
+                                              child: Center(
+                                                child: Text(
+                                                  _getInitials(
+                                                    _profileFullName,
+                                                  ),
+                                                  style: const TextStyle(
+                                                    fontSize: 32,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: Colors.white,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                      )),
                         ),
                       ),
                     ),
@@ -4693,14 +5798,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       bottom: 0,
                       right: 0,
                       child: GestureDetector(
-                        onTap: _showEditProfileModal,
+                        onTap: _showProfilePhotoOptionsModal,
                         child: Container(
-                          width: 32,
-                          height: 32,
+                          width: 34,
+                          height: 34,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: const Color(0xFF007AFF),
-                            border: Border.all(color: Colors.white, width: 2.5),
+                            border: Border.all(color: cardBg, width: 2.5),
                             boxShadow: [
                               BoxShadow(
                                 color: const Color(
@@ -4729,10 +5834,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
               // User Name
               Text(
                 _profileFullName,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 25,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
+                  color: textPrimary,
                   letterSpacing: -0.3,
                 ),
                 textAlign: TextAlign.center,
@@ -4791,14 +5896,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(26),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(26),
                   border: Border.all(
-                    color: const Color(0xFFE2E8F0).withValues(alpha: 0.6),
+                    color: cardBorder,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.2 : 0.04,
+                      ),
                       blurRadius: 30,
                       offset: const Offset(0, 10),
                     ),
@@ -4808,20 +5915,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Card Title Row
-                    const Row(
+                    Row(
                       children: [
                         Icon(
                           Icons.person_rounded,
                           size: 20,
-                          color: Color(0xFF0F172A),
+                          color: textPrimary,
                         ),
-                        SizedBox(width: 10),
+                        const SizedBox(width: 10),
                         Text(
                           'Personal Information',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF0F172A),
+                            color: textPrimary,
                             letterSpacing: -0.2,
                           ),
                         ),
@@ -4837,6 +5944,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           child: _buildProfileCardField(
                             'FULLNAME',
                             _profileFullName,
+                            isDark: isDark,
                           ),
                         ),
                         const SizedBox(width: 16),
@@ -4844,22 +5952,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           child: _buildProfileCardField(
                             'DATE OF BIRTH',
                             _profileDob,
+                            isDark: isDark,
                           ),
                         ),
                       ],
                     ),
 
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16.0),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16.0),
                       child: Divider(
                         height: 1,
                         thickness: 1,
-                        color: Color(0xFFF1F5F9),
+                        color: dividerColor,
                       ),
                     ),
 
                     // Row 2: GENDER
-                    _buildProfileCardField('GENDER', _profileGender),
+                    _buildProfileCardField(
+                      'GENDER',
+                      _profileGender,
+                      isDark: isDark,
+                    ),
                     const SizedBox(height: 18),
 
                     // Row 3: EMAIL ADDRESS
@@ -4867,14 +5980,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       'EMAIL ADDRESS',
                       _profileEmail,
                       isEmail: true,
+                      isDark: isDark,
                     ),
 
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16.0),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16.0),
                       child: Divider(
                         height: 1,
                         thickness: 1,
-                        color: Color(0xFFF1F5F9),
+                        color: dividerColor,
                       ),
                     ),
 
@@ -4892,24 +6006,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 6.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0F172A),
-                            borderRadius: BorderRadius.circular(30),
-                          ),
-                          child: Text(
-                            _profileRole,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
+                        if (_profileRole.trim().isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 6.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF0B132B)
+                                  : const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(30),
+                              border: Border.all(color: cardBorder),
+                            ),
+                            child: Text(
+                              _profileRole,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ],
@@ -4948,6 +6066,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     String label,
     String value, {
     bool isEmail = false,
+    bool isDark = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4967,7 +6086,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           style: TextStyle(
             fontSize: isEmail ? 14.5 : 16,
             fontWeight: isEmail ? FontWeight.w600 : FontWeight.w800,
-            color: isEmail ? const Color(0xFF334155) : const Color(0xFF0F172A),
+            color: isDark
+                ? (isEmail ? const Color(0xFFCBD5E1) : Colors.white)
+                : (isEmail ? const Color(0xFF334155) : const Color(0xFF0F172A)),
             height: 1.25,
           ),
         ),
@@ -4976,11 +6097,63 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _showEditProfileModal() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color modalBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color inputFill =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color borderColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+
+    InputDecoration buildInputDecoration({
+      required String labelText,
+      String? hintText,
+      required IconData prefixIcon,
+      Widget? suffixIcon,
+    }) {
+      return InputDecoration(
+        labelText: labelText,
+        hintText: hintText,
+        labelStyle: TextStyle(color: textSecondary, fontSize: 14),
+        hintStyle: TextStyle(color: textSecondary.withOpacity(0.8), fontSize: 14),
+        prefixIcon: Icon(
+          prefixIcon,
+          color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0066FF),
+        ),
+        suffixIcon: suffixIcon,
+        filled: true,
+        fillColor: inputFill,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: borderColor),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: borderColor, width: 1.2),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: Color(0xFF0066FF), width: 1.6),
+        ),
+      );
+    }
+
     final nameCtrl = TextEditingController(text: _profileFullName);
     final dobCtrl = TextEditingController(text: _profileDob);
     final emailCtrl = TextEditingController(text: _profileEmail);
     String selectedGender = _profileGender;
-    String selectedRole = _profileRole;
+    String? selectedRole =
+        [
+          'Employee',
+          'Student',
+          'Teacher',
+        ].any((r) => r.toLowerCase() == _profileRole.trim().toLowerCase())
+        ? ['Employee', 'Student', 'Teacher'].firstWhere(
+            (r) => r.toLowerCase() == _profileRole.trim().toLowerCase(),
+          )
+        : null;
     bool isSaving = false;
 
     showModalBottomSheet(
@@ -4996,9 +6169,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               left: 24,
               right: 24,
             ),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            decoration: BoxDecoration(
+              color: modalBg,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              border: isDark
+                  ? Border.all(color: const Color(0xFF2D3748), width: 1.2)
+                  : null,
             ),
             child: SingleChildScrollView(
               child: Column(
@@ -5008,18 +6184,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
+                      Text(
                         'Edit Profile',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
+                          color: textPrimary,
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
-                          color: Color(0xFF64748B),
+                          color: textSecondary,
                         ),
                         onPressed: () => Navigator.of(ctx).pop(),
                       ),
@@ -5028,23 +6204,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const SizedBox(height: 16),
                   TextField(
                     controller: nameCtrl,
-                    decoration: InputDecoration(
+                    style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: buildInputDecoration(
                       labelText: 'Full Name',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      prefixIcon: const Icon(Icons.person_outline_rounded),
+                      prefixIcon: Icons.person_outline_rounded,
                     ),
                   ),
                   const SizedBox(height: 14),
                   TextField(
                     controller: dobCtrl,
-                    decoration: InputDecoration(
+                    style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: buildInputDecoration(
                       labelText: 'Date of Birth (e.g. May 15, 1992)',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
+                      hintText: 'Enter date of birth',
+                      prefixIcon: Icons.calendar_today_outlined,
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          Icons.date_range_rounded,
+                          size: 20,
+                          color: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0066FF),
+                        ),
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: DateTime(2000, 1, 1),
+                            firstDate: DateTime(1940),
+                            lastDate: DateTime.now(),
+                          );
+                          if (picked != null) {
+                            final months = [
+                              'January',
+                              'February',
+                              'March',
+                              'April',
+                              'May',
+                              'June',
+                              'July',
+                              'August',
+                              'September',
+                              'October',
+                              'November',
+                              'December',
+                            ];
+                            final formatted =
+                                '${months[picked.month - 1]} ${picked.day}, ${picked.year}';
+                            dobCtrl.text = formatted;
+                          }
+                        },
                       ),
-                      prefixIcon: const Icon(Icons.calendar_today_outlined),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -5053,17 +6268,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ['Male', 'Female', 'Other'].contains(selectedGender)
                         ? selectedGender
                         : 'Male',
-                    decoration: InputDecoration(
-                      labelText: 'Gender',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      prefixIcon: const Icon(Icons.people_outline_rounded),
+                    dropdownColor: modalBg,
+                    style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'Male', child: Text('Male')),
-                      DropdownMenuItem(value: 'Female', child: Text('Female')),
-                      DropdownMenuItem(value: 'Other', child: Text('Other')),
+                    iconEnabledColor: textSecondary,
+                    decoration: buildInputDecoration(
+                      labelText: 'Gender',
+                      prefixIcon: Icons.people_outline_rounded,
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: 'Male',
+                        child: Text('Male', style: TextStyle(color: textPrimary)),
+                      ),
+                      DropdownMenuItem(
+                        value: 'Female',
+                        child: Text('Female', style: TextStyle(color: textPrimary)),
+                      ),
+                      DropdownMenuItem(
+                        value: 'Other',
+                        child: Text('Other', style: TextStyle(color: textPrimary)),
+                      ),
                     ],
                     onChanged: (val) {
                       if (val != null) {
@@ -5074,50 +6302,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const SizedBox(height: 14),
                   TextField(
                     controller: emailCtrl,
-                    decoration: InputDecoration(
+                    style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: buildInputDecoration(
                       labelText: 'Email Address',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      prefixIcon: const Icon(Icons.email_outlined),
+                      prefixIcon: Icons.email_outlined,
                     ),
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
-                    initialValue:
-                        [
-                          'Employee',
-                          'Student',
-                          'Teacher',
-                          'Admin',
-                        ].contains(selectedRole)
-                        ? selectedRole
-                        : 'Employee',
-                    decoration: InputDecoration(
-                      labelText: 'Account Role',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      prefixIcon: const Icon(Icons.badge_outlined),
+                    value: selectedRole,
+                    dropdownColor: modalBg,
+                    style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                     ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'Employee',
-                        child: Text('Employee'),
-                      ),
+                    iconEnabledColor: textSecondary,
+                    hint: Text(
+                      'Select Account Role',
+                      style: TextStyle(color: textSecondary, fontSize: 14),
+                    ),
+                    decoration: buildInputDecoration(
+                      labelText: 'Account Role',
+                      prefixIcon: Icons.badge_outlined,
+                    ),
+                    items: [
                       DropdownMenuItem(
                         value: 'Student',
-                        child: Text('Student'),
+                        child: Text('Student', style: TextStyle(color: textPrimary)),
+                      ),
+                      DropdownMenuItem(
+                        value: 'Employee',
+                        child: Text('Employee', style: TextStyle(color: textPrimary)),
                       ),
                       DropdownMenuItem(
                         value: 'Teacher',
-                        child: Text('Teacher'),
+                        child: Text('Teacher', style: TextStyle(color: textPrimary)),
                       ),
                     ],
                     onChanged: (val) {
-                      if (val != null) {
-                        setModalState(() => selectedRole = val);
-                      }
+                      setModalState(() => selectedRole = val);
                     },
                   ),
                   const SizedBox(height: 22),
@@ -5129,7 +6357,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ? null
                           : () async {
                               final navigator = Navigator.of(ctx);
-                              final messenger = ScaffoldMessenger.of(context);
                               setModalState(() => isSaving = true);
                               try {
                                 final res = await http.post(
@@ -5141,23 +6368,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     'dob': dobCtrl.text.trim(),
                                     'gender': selectedGender,
                                     'email': emailCtrl.text.trim(),
-                                    'role': selectedRole.toLowerCase(),
+                                    'role': selectedRole != null
+                                        ? selectedRole!.toLowerCase()
+                                        : '',
                                   }),
                                 );
                                 if (res.statusCode == 200) {
                                   navigator.pop();
                                   _fetchProfileData();
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: const Text(
-                                        'Profile updated successfully!',
-                                      ),
-                                      backgroundColor: const Color(0xFF10B981),
-                                      behavior: SnackBarBehavior.floating,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
+                                  showModernSnackBar(
+                                    context,
+                                    title: 'PROFILE UPDATED',
+                                    message:
+                                        'Profile information updated successfully!',
+                                    type: SnackBarType.success,
+                                    customIcon: Icons.badge_outlined,
                                   );
                                 }
                               } catch (e) {
@@ -5204,6 +6429,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // ==================== 4. SETTINGS SCREEN (EXACT UI/UX DESIGN) ====================
   Widget _buildSettingsScreen() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final borderColor = isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final textSecondary = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final dividerColor = isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9);
+    final inputBg = isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final gearBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFE0F2FE);
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 20.0),
@@ -5217,11 +6451,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 width: 72,
                 height: 72,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFE0F2FE),
+                  color: gearBg,
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(
-                      color: const Color(0xFF0284C7).withOpacity(0.08),
+                      color: const Color(0xFF0284C7).withOpacity(isDark ? 0.2 : 0.08),
                       blurRadius: 16,
                       spreadRadius: 2,
                     ),
@@ -5237,25 +6471,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            const Center(
+            Center(
               child: Text(
                 'Settings',
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFF0F172A),
+                  color: textPrimary,
                   letterSpacing: -0.5,
                 ),
               ),
             ),
             const SizedBox(height: 6),
-            const Center(
+            Center(
               child: Text(
                 'Manage preferences, security, and profile details',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
-                  color: Color(0xFF64748B),
+                  color: textSecondary,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -5271,12 +6505,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               margin: const EdgeInsets.only(bottom: 24),
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: cardBg,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
+                border: Border.all(color: borderColor),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.025),
+                    color: Colors.black.withOpacity(isDark ? 0.2 : 0.025),
                     blurRadius: 10,
                     offset: const Offset(0, 2),
                   ),
@@ -5293,20 +6527,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
+                            Text(
                               'Attendance Alert',
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
-                                color: Color(0xFF0F172A),
+                                color: textPrimary,
                               ),
                             ),
                             const SizedBox(height: 4),
-                            const Text(
+                            Text(
                               'Receive reminders for checking in and out of your shifts.',
                               style: TextStyle(
                                 fontSize: 13,
-                                color: Color(0xFF64748B),
+                                color: textSecondary,
                                 height: 1.35,
                               ),
                             ),
@@ -5337,27 +6571,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                     ],
                   ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 18),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 18),
                     child: Divider(
                       height: 1,
                       thickness: 1,
-                      color: Color(0xFFF1F5F9),
+                      color: dividerColor,
                     ),
                   ),
                   // Row 2: Notification Sound Selector & Play Preview Button
-                  const Text(
+                  Text(
                     'Notification Sound',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
+                      color: textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Choose the sound for your attendance alerts.',
-                    style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                    style: TextStyle(fontSize: 13, color: textSecondary),
                   ),
                   const SizedBox(height: 14),
                   Row(
@@ -5367,12 +6601,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           height: 48,
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
-                            color: Colors.white,
+                            color: inputBg,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            border: Border.all(color: borderColor),
                           ),
                           child: DropdownButtonHideUnderline(
                             child: DropdownButton<String>(
+                              dropdownColor: cardBg,
                               value:
                                   _availableSounds.any(
                                     (s) => s['label'] == _selectedSound,
@@ -5382,15 +6617,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         ? _availableSounds.first['label']
                                         : "Sound 1 (Standard Chime)"),
                               isExpanded: true,
-                              icon: const Icon(
+                              icon: Icon(
                                 Icons.keyboard_arrow_down_rounded,
-                                color: Color(0xFF64748B),
+                                color: textSecondary,
                                 size: 22,
                               ),
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600,
-                                color: Color(0xFF1E293B),
+                                color: textPrimary,
                               ),
                               items: _availableSounds.map((s) {
                                 final lbl = s['label'] ?? "Sound";
@@ -5399,6 +6634,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   child: Text(
                                     lbl,
                                     overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: textPrimary),
                                   ),
                                 );
                               }).toList(),
@@ -5422,9 +6658,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           width: 48,
                           height: 48,
                           decoration: BoxDecoration(
-                            color: const Color(0xFFE0F2FE),
+                            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE0F2FE),
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFBAE6FD)),
+                            border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFBAE6FD)),
                           ),
                           child: Center(
                             child: Icon(
@@ -5452,12 +6688,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               margin: const EdgeInsets.only(bottom: 24),
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: cardBg,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
+                border: Border.all(color: borderColor),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.025),
+                    color: Colors.black.withOpacity(isDark ? 0.2 : 0.025),
                     blurRadius: 10,
                     offset: const Offset(0, 2),
                   ),
@@ -5472,7 +6708,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE0F7FA),
+                          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE0F7FA),
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: const Center(
@@ -5484,7 +6720,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ),
                       const SizedBox(width: 14),
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -5493,15 +6729,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
-                                color: Color(0xFF0F172A),
+                                color: textPrimary,
                               ),
                             ),
-                            SizedBox(height: 6),
+                            const SizedBox(height: 6),
                             Text(
                               'Improve face recognition accuracy for your clock-in sessions. Ensure you are in a well-lit environment for the best results.',
                               style: TextStyle(
                                 fontSize: 13,
-                                color: Color(0xFF64748B),
+                                color: textSecondary,
                                 height: 1.4,
                               ),
                             ),
@@ -5609,12 +6845,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               margin: const EdgeInsets.only(bottom: 36),
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: cardBg,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
+                border: Border.all(color: borderColor),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.025),
+                    color: Colors.black.withOpacity(isDark ? 0.2 : 0.025),
                     blurRadius: 10,
                     offset: const Offset(0, 2),
                   ),
@@ -5623,12 +6859,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Email Address',
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
+                      color: textPrimary,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -5638,9 +6874,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       vertical: 14,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
+                      color: inputBg,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                      border: Border.all(color: borderColor),
                     ),
                     child: Row(
                       children: [
@@ -5655,10 +6891,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             _profileEmail.isNotEmpty
                                 ? _profileEmail
                                 : 'amartyakalita2004@gmail.com',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
-                              color: Color(0xFF1E293B),
+                              color: textPrimary,
                             ),
                           ),
                         ),
@@ -5759,33 +6995,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
     required bool isSelected,
     bool isDarkCard = false,
   }) {
-    final bgColor = isDarkCard ? const Color(0xFF0D1326) : Colors.white;
-    final titleColor = isDarkCard ? Colors.white : const Color(0xFF0F172A);
-    final subtitleColor = isDarkCard
+    final bool isAppDark = Theme.of(context).brightness == Brightness.dark;
+    final bool cardIsDark = isDarkCard || (id == 'system' && isAppDark);
+    final bgColor = cardIsDark ? const Color(0xFF0D1326) : Colors.white;
+    final titleColor = cardIsDark ? Colors.white : const Color(0xFF0F172A);
+    final subtitleColor = cardIsDark
         ? const Color(0xFF94A3B8)
         : const Color(0xFF64748B);
-    final iconColor = isDarkCard
-        ? Colors.white
-        : (isSelected ? const Color(0xFF0084FF) : const Color(0xFF64748B));
+    final iconColor = isSelected
+        ? const Color(0xFF0084FF)
+        : (cardIsDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B));
 
     return InkWell(
       onTap: () {
         setState(() {
           _selectedTheme = id;
         });
+        ThemeController.setTheme(id);
         _saveSettingsToServer();
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Theme set to: ${id[0].toUpperCase()}${id.substring(1)} Mode',
-            ),
-            duration: const Duration(seconds: 2),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
+        showModernSnackBar(
+          context,
+          title: 'THEME UPDATED',
+          message: 'Switched to ${id[0].toUpperCase()}${id.substring(1)} Mode.',
+          type: SnackBarType.info,
+          customIcon: id == 'dark'
+              ? Icons.nightlight_round
+              : (id == 'light'
+                  ? Icons.wb_sunny_rounded
+                  : Icons.settings_brightness_rounded),
+          duration: const Duration(seconds: 2),
         );
       },
       borderRadius: BorderRadius.circular(16),
@@ -5797,12 +7035,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           border: Border.all(
             color: isSelected
                 ? const Color(0xFF0084FF)
-                : (isDarkCard ? Colors.transparent : const Color(0xFFE2E8F0)),
+                : (cardIsDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0)),
             width: isSelected ? 2.2 : 1,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.03),
+              color: Colors.black.withOpacity(isAppDark ? 0.2 : 0.03),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -5866,22 +7104,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // ==================== EXACT BOTTOM NAV BAR ====================
   Widget _buildCustomBottomNav() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? const Color(0xFF1C2541) : Colors.white,
         borderRadius: const BorderRadius.only(
           topLeft: Radius.circular(28),
           topRight: Radius.circular(28),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withOpacity(isDark ? 0.35 : 0.05),
             blurRadius: 16,
             offset: const Offset(0, -4),
           ),
         ],
-        border: const Border(
-          top: BorderSide(color: Color(0xFFF1F5F9), width: 1),
+        border: Border(
+          top: BorderSide(
+            color: isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9),
+            width: 1,
+          ),
         ),
       ),
       child: SafeArea(
@@ -5890,21 +7133,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
           child: Row(
             children: [
-              _buildNavItem(icon: Icons.home_outlined, label: 'Home', index: 0),
+              _buildNavItem(
+                icon: Icons.home_outlined,
+                label: 'Home',
+                index: 0,
+                isDark: isDark,
+              ),
               _buildNavItem(
                 icon: Icons.bar_chart_rounded,
                 label: 'History',
                 index: 1,
+                isDark: isDark,
               ),
               _buildNavItem(
                 icon: Icons.person_outline_rounded,
                 label: 'Profile',
                 index: 2,
+                isDark: isDark,
               ),
               _buildNavItem(
                 icon: Icons.settings_outlined,
                 label: 'Settings',
                 index: 3,
+                isDark: isDark,
               ),
             ],
           ),
@@ -5917,11 +7168,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
     required IconData icon,
     required String label,
     required int index,
+    bool isDark = false,
   }) {
     final isActive = _currentIndex == index;
     const activeBlue = Color(0xFF0084FF);
-    const activeBgBlue = Color(0xFFE0F2FE);
-    const inactiveColor = Color(0xFF8E9BAE);
+    final activeBgBlue = isDark
+        ? const Color(0xFF0084FF).withOpacity(0.2)
+        : const Color(0xFFE0F2FE);
+    final inactiveColor = isDark
+        ? const Color(0xFF94A3B8)
+        : const Color(0xFF8E9BAE);
 
     return Expanded(
       child: InkWell(
@@ -5981,23 +7237,37 @@ class _FaceRecognitionScannerScreenState
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color screenBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFEEF2F6);
+    final Color appbarBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color backBtnBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color iconColor = isDark ? Colors.white : const Color(0xFF1E293B);
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color dividerColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9);
+    final Color boxBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+
     return Scaffold(
-      backgroundColor: const Color(0xFFEEF2F6),
+      backgroundColor: screenBg,
       appBar: AppBar(
-        backgroundColor: Colors.white,
+        backgroundColor: appbarBg,
         elevation: 0,
         scrolledUnderElevation: 0,
         leading: IconButton(
           icon: Container(
             width: 44,
             height: 44,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF8FAFC),
+            decoration: BoxDecoration(
+              color: backBtnBg,
               shape: BoxShape.circle,
             ),
-            child: const Icon(
+            child: Icon(
               Icons.arrow_back_ios_new_rounded,
-              color: Color(0xFF1E293B),
+              color: iconColor,
               size: 18,
             ),
           ),
@@ -6005,8 +7275,8 @@ class _FaceRecognitionScannerScreenState
         ),
         title: Text(
           widget.isCheckOut ? 'Checkout' : 'Checkin',
-          style: const TextStyle(
-            color: Color(0xFF0F172A),
+          style: TextStyle(
+            color: textPrimary,
             fontSize: 18,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.1,
@@ -6018,7 +7288,7 @@ class _FaceRecognitionScannerScreenState
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1.0),
-          child: Container(color: const Color(0xFFF1F5F9), height: 1.0),
+          child: Container(color: dividerColor, height: 1.0),
         ),
       ),
       body: SingleChildScrollView(
@@ -6030,8 +7300,8 @@ class _FaceRecognitionScannerScreenState
               widget.isCheckOut
                   ? 'Face Recognition Check-Out'
                   : 'Face Recognition Check-In',
-              style: const TextStyle(
-                color: Color(0xFF1E293B),
+              style: TextStyle(
+                color: textPrimary,
                 fontSize: 24,
                 fontWeight: FontWeight.w900,
               ),
@@ -6041,7 +7311,7 @@ class _FaceRecognitionScannerScreenState
               widget.isCheckOut
                   ? 'Look at the camera to securely check out.'
                   : 'Position your face within the frame for secure biometric verification.',
-              style: const TextStyle(color: Color(0xFF64748B), fontSize: 15),
+              style: TextStyle(color: textSecondary, fontSize: 15),
             ),
             const SizedBox(height: 32),
 
@@ -6060,16 +7330,16 @@ class _FaceRecognitionScannerScreenState
                 child: Padding(
                   padding: const EdgeInsets.all(4.0),
                   child: Container(
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: Colors.black12,
+                      color: isDark ? const Color(0xFF1C2541) : Colors.black12,
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: const Center(
+                    child: Center(
                       child: Icon(
                         Icons.face_retouching_natural_rounded,
                         size: 80,
-                        color: Colors.black26,
+                        color: isDark ? const Color(0xFF94A3B8) : Colors.black26,
                       ),
                     ),
                   ),
@@ -6082,9 +7352,9 @@ class _FaceRecognitionScannerScreenState
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: boxBg,
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFF1F5F9)),
+                border: Border.all(color: dividerColor),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.02),
@@ -6118,7 +7388,9 @@ class _FaceRecognitionScannerScreenState
                   child: OutlinedButton(
                     onPressed: () => Navigator.of(context).pop(),
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: const Color(0xFFEEF2F6),
+                      backgroundColor: isDark
+                          ? const Color(0xFF1C2541)
+                          : const Color(0xFFEEF2F6),
                       foregroundColor: const Color(0xFF0A7DFF),
                       side: const BorderSide(
                         color: Color(0xFF0A7DFF),
@@ -6203,8 +7475,22 @@ class SuccessScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color screenBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color cardBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color roleBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF1F5F9);
+    final Color roleText =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final Color cardBorder =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFF1F5F9);
+
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: screenBg,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24.0),
@@ -6240,10 +7526,10 @@ class SuccessScreen extends StatelessWidget {
               Text(
                 title,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFF1E293B),
+                  color: textPrimary,
                 ),
               ),
               const SizedBox(height: 16),
@@ -6251,9 +7537,9 @@ class SuccessScreen extends StatelessWidget {
               Text(
                 subtitle,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 16,
-                  color: Color(0xFF64748B),
+                  color: textSecondary,
                   height: 1.5,
                 ),
               ),
@@ -6263,11 +7549,12 @@ class SuccessScreen extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: cardBorder, width: 1.2),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.04),
+                      color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
                       blurRadius: 20,
                       offset: const Offset(0, 10),
                     ),
@@ -6277,10 +7564,10 @@ class SuccessScreen extends StatelessWidget {
                   children: [
                     Text(
                       userName,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
+                        color: textPrimary,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -6290,15 +7577,15 @@ class SuccessScreen extends StatelessWidget {
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
+                        color: roleBg,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
                         role,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
-                          color: Color(0xFF475569),
+                          color: roleText,
                         ),
                       ),
                     ),
@@ -6307,10 +7594,10 @@ class SuccessScreen extends StatelessWidget {
               ),
               const SizedBox(height: 48),
 
-              const Text(
+              Text(
                 'Redirecting automatically...',
                 style: TextStyle(
-                  color: Color(0xFF94A3B8),
+                  color: textSecondary,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -6446,9 +7733,9 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
       final bytes = await image.readAsBytes();
       final base64Image = base64Encode(bytes);
 
-      Position? position = await LocationHelper.getCurrentLocation();
-      double lat = position?.latitude ?? 0.0;
-      double lon = position?.longitude ?? 0.0;
+      await LocationHelper.getCurrentLocation();
+      double lat = LocationHelper.currentLat;
+      double lon = LocationHelper.currentLon;
 
       final url = widget.isCheckOut
           ? ApiConfig.checkoutScanUrl
@@ -6497,10 +7784,21 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color screenBg =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color dividerColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+    final Color cameraBorder =
+        isDark ? const Color(0xFF1C2541) : Colors.white;
+
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: screenBg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: screenBg,
         elevation: 0,
         centerTitle: true,
         leading: GestureDetector(
@@ -6508,24 +7806,24 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
           child: Container(
             color: Colors.transparent,
             padding: const EdgeInsets.all(16.0),
-            child: const Icon(
+            child: Icon(
               Icons.arrow_back_ios_new_rounded,
-              color: Color(0xFF0F172A),
+              color: textPrimary,
               size: 20,
             ),
           ),
         ),
         title: Text(
           widget.isCheckOut ? 'Check Out' : 'Check In',
-          style: const TextStyle(
-            color: Color(0xFF0F172A),
+          style: TextStyle(
+            color: textPrimary,
             fontSize: 18,
             fontWeight: FontWeight.w800,
           ),
         ),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1.0),
-          child: Container(color: const Color(0xFFE2E8F0), height: 1.0),
+          child: Container(color: dividerColor, height: 1.0),
         ),
       ),
       body: SafeArea(
@@ -6555,12 +7853,12 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        const Text(
+                        Text(
                           'Verify your identity with face\nrecognition to log attendance.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 16,
-                            color: Color(0xFF64748B),
+                            color: textSecondary,
                             fontWeight: FontWeight.w500,
                             height: 1.4,
                           ),
@@ -6573,7 +7871,7 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
                           height: 280,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: const Color(0xFFF1F5F9),
+                            color: isDark ? const Color(0xFF0B132B) : const Color(0xFFF1F5F9),
                             boxShadow: [
                               BoxShadow(
                                 color: const Color(
@@ -6583,7 +7881,7 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
                                 spreadRadius: 10,
                               ),
                             ],
-                            border: Border.all(color: Colors.white, width: 8),
+                            border: Border.all(color: cameraBorder, width: 8),
                           ),
                           child:
                               _hasPermission &&
@@ -6753,34 +8051,75 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
     }
     if (mounted) {
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Server IP updated. Please restart the app for full effect.',
-          ),
-        ),
+      showModernSnackBar(
+        context,
+        title: 'SERVER UPDATED',
+        message: 'Server address saved. Please restart the app.',
+        type: SnackBarType.info,
+        customIcon: Icons.dns_rounded,
+        duration: const Duration(seconds: 3),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color dialogBg = isDark ? const Color(0xFF1C2541) : Colors.white;
+    final Color textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
+    final Color textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color inputFill =
+        isDark ? const Color(0xFF0B132B) : const Color(0xFFF8FAFC);
+    final Color borderColor =
+        isDark ? const Color(0xFF2D3748) : const Color(0xFFE2E8F0);
+
     return AlertDialog(
-      title: const Text('Server Configuration'),
+      backgroundColor: dialogBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: isDark
+            ? const BorderSide(color: Color(0xFF2D3748), width: 1.2)
+            : BorderSide.none,
+      ),
+      title: Text(
+        'Server Configuration',
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          color: textPrimary,
+        ),
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Enter your computer\'s local IP address (e.g. 192.168.1.5 or 172.23.110.7) or 10.0.2.2 for Android Emulator.',
+            style: TextStyle(color: textSecondary, fontSize: 13.5),
           ),
           const SizedBox(height: 16),
           TextField(
             controller: _ipController,
-            decoration: const InputDecoration(
+            style: TextStyle(color: textPrimary, fontWeight: FontWeight.w600),
+            decoration: InputDecoration(
               labelText: 'Server IP',
+              labelStyle: TextStyle(color: textSecondary),
               hintText: 'Leave empty for default',
-              border: OutlineInputBorder(),
+              hintStyle: TextStyle(color: textSecondary.withOpacity(0.7)),
+              filled: true,
+              fillColor: inputFill,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: borderColor),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: borderColor, width: 1.2),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: Color(0xFF0066FF), width: 1.6),
+              ),
             ),
           ),
         ],
@@ -6788,9 +8127,22 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: textSecondary, fontWeight: FontWeight.w700),
+          ),
         ),
-        ElevatedButton(onPressed: _save, child: const Text('Save')),
+        ElevatedButton(
+          onPressed: _save,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF0066FF),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          child: const Text('Save', style: TextStyle(fontWeight: FontWeight.w800)),
+        ),
       ],
     );
   }

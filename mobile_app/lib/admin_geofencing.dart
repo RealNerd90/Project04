@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'main.dart'; // To access ApiConfig
 import 'admin_dashboard.dart';
 import 'admin_students.dart';
+import 'admin_settings.dart';
 
 class AdminGeofencingScreen extends StatefulWidget {
   const AdminGeofencingScreen({super.key});
@@ -18,10 +19,13 @@ class AdminGeofencingScreen extends StatefulWidget {
 class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
   bool _isLoading = true;
   String _errorMessage = '';
+  bool _isMuted = false;
+  String _siteName = 'Guwahati Central Hub';
   
-  double _latitude = 26.117732;
-  double _longitude = 91.813466;
+  double _latitude = 26.11807;
+  double _longitude = 91.81362;
   double _radius = 100.0;
+  String _mapType = 'm'; // 'm' = Roadmap, 'y' = Satellite Hybrid
   String _verificationMethod = 'GPS Only (Coordinates + Satellite)';
   bool _blockMockLocations = true;
   
@@ -87,9 +91,10 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
         final data = json.decode(response.body);
         if (data['success'] == true) {
           setState(() {
-            _latitude = data['latitude']?.toDouble() ?? 26.117732;
-            _longitude = data['longitude']?.toDouble() ?? 91.813466;
+            _latitude = data['latitude']?.toDouble() ?? 26.11807;
+            _longitude = data['longitude']?.toDouble() ?? 91.81362;
             _radius = data['radius']?.toDouble() ?? 100.0;
+            _siteName = data['name'] ?? 'Guwahati Central Hub';
             String vm = data['verification_method'] ?? 'GPS Only (Coordinates + Satellite)';
             if (vm == 'GPS Only') {
               vm = 'GPS Only (Coordinates + Satellite)';
@@ -105,6 +110,11 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
             _radiusController.text = _radius.toString();
             
             _isLoading = false;
+          });
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _mapController.move(LatLng(_latitude, _longitude), 16.0);
+            }
           });
         } else {
           setState(() {
@@ -136,6 +146,7 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
         Uri.parse(ApiConfig.adminGeofenceUpdateUrl),
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
+          'name': _siteName,
           'latitude': _latitude,
           'longitude': _longitude,
           'radius': _radius,
@@ -266,6 +277,8 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );
 
+      final bool isEmulator = (position.latitude - 37.42).abs() < 0.1 && (position.longitude - (-122.08)).abs() < 0.1;
+
       setState(() {
         _latitude = position.latitude;
         _longitude = position.longitude;
@@ -274,6 +287,16 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
         _isDetecting = false;
       });
       _mapController.move(LatLng(_latitude, _longitude), 16.0);
+
+      if (isEmulator && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Emulator mock GPS detected (Mountain View, CA). Tap "Guwahati Hub" to snap to real campus.'),
+            backgroundColor: Color(0xFFF59E0B),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
     } catch (e) {
       setState(() {
         _isDetecting = false;
@@ -283,6 +306,26 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
           SnackBar(content: Text('Failed to detect location: $e'), backgroundColor: Colors.red),
         );
       }
+    }
+  }
+
+  void _resetToCampusLocation() {
+    setState(() {
+      _latitude = 26.11807;
+      _longitude = 91.81362;
+      _siteName = 'Guwahati Central Hub';
+      _latController.text = _latitude.toString();
+      _lonController.text = _longitude.toString();
+    });
+    _mapController.move(LatLng(26.11807, 91.81362), 16.0);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Snapped to Guwahati Central Hub (Assam, India)'),
+          backgroundColor: Color(0xFF10B981),
+          duration: Duration(seconds: 2),
+        ),
+      );
     }
   }
 
@@ -416,7 +459,7 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
             } else if (index == 2) {
               Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (context) => const AdminStudentsScreen()));
             } else if (index == 3) {
-              // Settings
+              Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
             }
           },
           type: BottomNavigationBarType.fixed,
@@ -437,10 +480,160 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
     );
   }
 
+  void _showLogoutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF0F172A))),
+        content: const Text('Are you sure you want to sign out from the Admin Console?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (context) => const ManualLoginScreen()),
+                (route) => false,
+              );
+            },
+            child: const Text('Sign Out', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeader() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Top Portal Bar with Bell & Profile
+        Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.shield_outlined, color: Color(0xFF3B82F6), size: 22),
+            ),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                Text(
+                  'Attendance Portal',
+                  style: TextStyle(
+                    color: Color(0xFF0F172A),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
+                ),
+                Text(
+                  'ADMIN CONSOLE',
+                  style: TextStyle(
+                    color: Color(0xFF3B82F6),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 9.5,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+            const Spacer(),
+            IconButton(
+              splashRadius: 22,
+              icon: Icon(
+                _isMuted ? Icons.notifications_off_outlined : Icons.notifications_none_rounded,
+                color: _isMuted ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                size: 24,
+              ),
+              onPressed: () {
+                setState(() => _isMuted = !_isMuted);
+                ScaffoldMessenger.of(context).clearSnackBars();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      _isMuted ? 'Admin portal notifications muted' : 'Admin portal notifications unmuted',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    backgroundColor: const Color(0xFF0F172A),
+                    duration: const Duration(seconds: 2),
+                    behavior: SnackBarBehavior.floating,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(width: 4),
+            PopupMenuButton<String>(
+              tooltip: 'Admin Account Menu',
+              offset: const Offset(0, 48),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              onSelected: (val) {
+                if (val == 'settings') {
+                  Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
+                } else if (val == 'logout') {
+                  _showLogoutDialog();
+                }
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  enabled: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                      Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                      SizedBox(height: 6),
+                      Divider(height: 1),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'settings',
+                  child: Row(
+                    children: [
+                      Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
+                      SizedBox(width: 10),
+                      Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'logout',
+                  child: Row(
+                    children: [
+                      Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                      SizedBox(width: 10),
+                      Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ],
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: const BoxDecoration(
+                  color: Color(0xFF3B82F6),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
         Row(
           children: const [
             Icon(Icons.my_location_rounded, color: Color(0xFF3B82F6), size: 16),
@@ -585,6 +778,8 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
               options: MapOptions(
                 initialCenter: LatLng(_latitude, _longitude),
                 initialZoom: 16.0,
+                maxZoom: 20.0,
+                minZoom: 3.0,
                 onTap: (tapPosition, point) {
                   _latController.text = point.latitude.toStringAsFixed(6);
                   _lonController.text = point.longitude.toStringAsFixed(6);
@@ -592,8 +787,11 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
               ),
               children: [
                 TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-                  userAgentPackageName: 'com.attendance.admin.app',
+                  urlTemplate:
+                      'https://{s}.google.com/vt/lyrs=$_mapType&x={x}&y={y}&z={z}',
+                  subdomains: const ['mt0', 'mt1', 'mt2', 'mt3'],
+                  maxZoom: 20,
+                  userAgentPackageName: 'com.example.app',
                 ),
                 CircleLayer(
                   circles: [
@@ -646,10 +844,10 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
                   ],
                 ),
                 child: Row(
-                  children: const [
-                    Icon(Icons.circle, color: Color(0xFF10B981), size: 10),
-                    SizedBox(width: 8),
-                    Text('Guwahati Central Hub', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11)),
+                  children: [
+                    const Icon(Icons.circle, color: Color(0xFF10B981), size: 10),
+                    const SizedBox(width: 8),
+                    Text(_siteName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11)),
                   ],
                 ),
               ),
@@ -657,13 +855,55 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
             Positioned(
               top: 16,
               right: 16,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF334155).withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text('${_radius.toInt()}M RADIUS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 10, letterSpacing: 0.5)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _mapType = _mapType == 'm' ? 'y' : 'm';
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _mapType == 'm' ? Icons.satellite_alt : Icons.map_outlined,
+                            size: 13,
+                            color: const Color(0xFF3B82F6),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _mapType == 'm' ? 'Satellite' : 'Roadmap',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10,
+                              color: Color(0xFF1E293B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF334155).withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text('${_radius.toInt()}M RADIUS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 10, letterSpacing: 0.5)),
+                  ),
+                ],
               ),
             ),
             Positioned(
@@ -679,19 +919,71 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
               ),
             ),
             Positioned(
-              bottom: 16,
-              right: 16,
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4),
-                  ],
-                ),
-                child: const Icon(Icons.fullscreen, color: Color(0xFF3B82F6), size: 20),
+              bottom: 12,
+              right: 12,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    onTap: () {
+                      final currentZoom = _mapController.camera.zoom;
+                      if (currentZoom < 19) {
+                        _mapController.move(LatLng(_latitude, _longitude), currentZoom + 1);
+                      }
+                    },
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.15), blurRadius: 4),
+                        ],
+                      ),
+                      child: const Icon(Icons.add, size: 18, color: Color(0xFF334155)),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () {
+                      final currentZoom = _mapController.camera.zoom;
+                      if (currentZoom > 4) {
+                        _mapController.move(LatLng(_latitude, _longitude), currentZoom - 1);
+                      }
+                    },
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.15), blurRadius: 4),
+                        ],
+                      ),
+                      child: const Icon(Icons.remove, size: 18, color: Color(0xFF334155)),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () {
+                      _mapController.move(LatLng(_latitude, _longitude), 16.0);
+                    },
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.15), blurRadius: 4),
+                        ],
+                      ),
+                      child: const Icon(Icons.my_location, size: 16, color: Color(0xFF3B82F6)),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -704,14 +996,36 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Row(
-          children: const [
-            Icon(Icons.verified, color: Color(0xFF3B82F6), size: 14),
-            SizedBox(width: 6),
-            Text('Map calibrated via GPS satellite mesh', style: TextStyle(color: Color(0xFF64748B), fontSize: 11, fontWeight: FontWeight.w500)),
-          ],
+        InkWell(
+          onTap: _resetToCampusLocation,
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(Icons.location_city, color: Color(0xFF10B981), size: 14),
+                SizedBox(width: 4),
+                Text('Guwahati Hub', style: TextStyle(color: Color(0xFF10B981), fontSize: 11, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
         ),
-        const Text('Recalibrate', style: TextStyle(color: Color(0xFF3B82F6), fontSize: 11, fontWeight: FontWeight.w700)),
+        InkWell(
+          onTap: _autoDetectLocation,
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(Icons.gps_fixed, color: Color(0xFF3B82F6), size: 13),
+                SizedBox(width: 4),
+                Text('Recalibrate GPS', style: TextStyle(color: Color(0xFF3B82F6), fontSize: 11, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

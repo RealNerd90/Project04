@@ -10,7 +10,7 @@ import torch # type: ignore
 import cv2 # type: ignore
 import numpy as np # type: ignore
 from facenet_pytorch import MTCNN, InceptionResnetV1 # type: ignore
-from PIL import Image, ImageDraw, ImageFont # type: ignore
+from PIL import Image, ImageDraw, ImageFont, ImageOps # type: ignore
 
 import re
 import urllib.request
@@ -260,38 +260,38 @@ class AttendanceSystem:
         used_cache_files = set()
 
         def _iter_reference_images():
-            # Preferred: directories per student
-            for entry in os.listdir(self.database_path):
-                full_path = os.path.join(self.database_path, entry)
-                if os.path.isdir(full_path):
-                    student = entry.strip()
-                    for sub in os.listdir(full_path):
-                        if sub.lower().endswith(('.png', '.jpg', '.jpeg')):
-                            # Only load images that look like angle refs (keeps DB clean/fast),
-                            # but accept common naming patterns:
-                            #   left.jpg / right.jpg / up.jpg / down.jpg / front.jpg
-                            #   Amar_left.jpg, left_2.jpg, front-1.jpg, etc.
-                            base = os.path.splitext(sub)[0].lower().strip()
-                            tag = None
-                            if base in ("left", "right", "up", "down", "front"):
-                                tag = base
-                            elif '__' in base:
-                                # e.g. amar__left
-                                tag = base.split('__', 1)[1].strip().lower()
-                            else:
-                                m = re.match(r"^.+?[ _-]+(?P<tag>left|right|up|down|front)(?:[ _-]?\d+)?$", base, flags=re.IGNORECASE)
-                                if m:
-                                    tag = m.group("tag").strip().lower()
+            # Check primary database folder (media) as well as registered_faces
+            scan_dirs = [self.database_path]
+            base_parent = os.path.dirname(os.path.abspath(self.database_path))
+            reg_faces_dir = os.path.join(base_parent, "registered_faces")
+            if os.path.exists(reg_faces_dir) and os.path.abspath(reg_faces_dir) != os.path.abspath(self.database_path):
+                scan_dirs.append(reg_faces_dir)
 
-                            if tag not in ("left", "right", "up", "down", "front"):
+            seen_keys = set()
+            for root_dir in scan_dirs:
+                if not os.path.exists(root_dir):
+                    continue
+                for entry in os.listdir(root_dir):
+                    full_path = os.path.join(root_dir, entry)
+                    if os.path.isdir(full_path):
+                        student = entry.strip()
+                        for sub in os.listdir(full_path):
+                            if sub.lower().endswith(('.png', '.jpg', '.jpeg')):
+                                file_p = os.path.join(full_path, sub)
+                                rel_key = f"{student.lower()}/{sub.lower()}"
+                                if rel_key in seen_keys:
+                                    continue
+                                seen_keys.add(rel_key)
+                                yield student, file_p, f"{entry}/{sub}"
+                    else:
+                        if entry.lower().endswith(('.png', '.jpg', '.jpeg')):
+                            stem = os.path.splitext(entry)[0]
+                            student = stem.split('__', 1)[0].strip()
+                            rel_key = f"{student.lower()}/{entry.lower()}"
+                            if rel_key in seen_keys:
                                 continue
-                            yield student, os.path.join(full_path, sub), f"{entry}/{sub}"
-                else:
-                    # Backward compatible flat files
-                    if entry.lower().endswith(('.png', '.jpg', '.jpeg')):
-                        stem = os.path.splitext(entry)[0]
-                        student = stem.split('__', 1)[0].strip()
-                        yield student, full_path, entry
+                            seen_keys.add(rel_key)
+                            yield student, full_path, entry
         
         for name, filepath, display_name in _iter_reference_images():
             if not name:
@@ -326,6 +326,7 @@ class AttendanceSystem:
 
             try:
                 img = Image.open(filepath)
+                img = ImageOps.exif_transpose(img)
                     
                 # Get detected faces (returns list if keep_all=True)
                 # Convert to RGB to ensure 3 channels (fix for RGBA/Grayscale issues)
@@ -408,10 +409,10 @@ class AttendanceSystem:
         total_refs = sum(loaded_counts.values()) if loaded_counts else 0
         # Print a clean per-student summary (not per angle image)
         if migrated:
-            print(f"  ↪ Migrated {migrated} legacy images into per-student folders")
+            print(f"  -> Migrated {migrated} legacy images into per-student folders")
         if loaded_counts:
             for student in sorted(loaded_counts.keys(), key=lambda s: s.lower()):
-                print(f"  ✓ {student}: {loaded_counts[student]} refs")
+                print(f"  [OK] {student}: {loaded_counts[student]} refs")
         print(f"Database loaded: {len(self.names_db)} students, {total_refs} reference images\n")
 
         # Remove stale cache entries + persist cache
@@ -438,7 +439,7 @@ class AttendanceSystem:
         print(f"\nAttempting to register: {name}")
         
         if not os.path.exists(image_path):
-            print(f"❌ Error: Image file not found at {image_path}")
+            print(f"[X] Error: Image file not found at {image_path}")
             return False
 
         try:
@@ -446,7 +447,7 @@ class AttendanceSystem:
             boxes, _ = self.mtcnn.detect(img)
             
             if boxes is None or len(cast(Any, boxes)) == 0: # type: ignore
-                print("❌ Registration Failed: No face detected.") # type: ignore
+                print("[X] Registration Failed: No face detected.") # type: ignore
                 return False
             
             # Select largest face
@@ -454,7 +455,7 @@ class AttendanceSystem:
             max_area = 0
             
             if len(cast(Any, boxes)) > 1: # type: ignore
-                print(f"⚠️  Warning: Multiple faces ({len(cast(Any, boxes))}) detected. Selecting the largest one.") # type: ignore
+                print(f"[WARN]  Warning: Multiple faces ({len(cast(Any, boxes))}) detected. Selecting the largest one.") # type: ignore
                 for box in boxes:
                     area = (box[2] - box[0]) * (box[3] - box[1])
                     if area > max_area:
@@ -468,28 +469,28 @@ class AttendanceSystem:
             os.makedirs(student_dir, exist_ok=True)
             save_path = os.path.join(student_dir, "front.jpg")
             img.save(save_path)
-            print(f"✅ Success! {name} registered. Image saved to {save_path}")
+            print(f"? Success! {name} registered. Image saved to {save_path}")
             
             # Reload DB to include new student
             self.load_database()
             return True
             
         except Exception as e:
-            print(f"❌ Error during registration: {e}")
+            print(f"[X] Error during registration: {e}")
             return False
 
     def register_from_camera(self, name, camera_index=0):
         """
         Capture a student's photo directly from the webcam to ensure high quality (and matching environment).
         """
-        print(f"\n📷 Starting Camera Registration for: {name}")
+        print(f"\n[CAMERA] Starting Camera Registration for: {name}")
         print(" Auto capture mode (no manual align box).")
         print(" Please follow on-screen instructions to capture 4 angles: LEFT, RIGHT, UP, DOWN.")
         print(" [Q] to Cancel")
         
         cap = cv2.VideoCapture(camera_index)
         if not cap.isOpened():
-            print("❌ Error: Could not open camera.")
+            print("[X] Error: Could not open camera.")
             return False
 
         # Student folder (one folder per student)
@@ -579,7 +580,7 @@ class AttendanceSystem:
         while True:
             ret, frame = cap.read()
             if not ret:
-                print("❌ Failed to grab frame")
+                print("[X] Failed to grab frame")
                 break
 
             # Detect face + landmarks (largest face only for registration)
@@ -645,7 +646,7 @@ class AttendanceSystem:
                         save_path = os.path.join(student_dir, f"{target_key}.jpg")
                         _safe_crop_and_save(frame, box, save_path)
                         captured[target_key] = save_path
-                        print(f"✅ Captured {str(target_key).upper()} -> {save_path}") # type: ignore
+                        print(f"? Captured {str(target_key).upper()} -> {save_path}") # type: ignore
                         current_idx = current_idx + 1
                         stable_count = 0
                         last_pose = None
@@ -657,11 +658,11 @@ class AttendanceSystem:
 
             key = cv2.waitKey(1)
             if key & 0xFF == ord('q'):
-                print("❌ Registration cancelled.")
+                print("[X] Registration cancelled.")
                 break
 
             if len(captured) >= len(targets):
-                print("✅ Registration complete! Updating face database...")
+                print("? Registration complete! Updating face database...")
                 cap.release()
                 cv2.destroyAllWindows()
                 self.load_database()
@@ -702,7 +703,7 @@ class AttendanceSystem:
         print(f"\nProcessing attendance for: {image_path}")
         
         if not os.path.exists(image_path):
-            print(f"❌ Error: Image file not found at {image_path}")
+            print(f"[X] Error: Image file not found at {image_path}")
             return
 
         try:
@@ -714,7 +715,7 @@ class AttendanceSystem:
             boxes, probs = self.mtcnn.detect(img)
             
             if boxes is None:
-                print("❌ Attendance Failed: No face detected.")
+                print("[X] Attendance Failed: No face detected.")
                 return
 
             # Select largest face
@@ -722,7 +723,7 @@ class AttendanceSystem:
             max_area = 0
             
             if len(cast(Any, boxes)) > 1: # type: ignore
-                print(f"⚠️  Multiple faces ({len(cast(Any, boxes))}) detected. Selecting the largest one for attendance.") # type: ignore
+                print(f"[WARN]  Multiple faces ({len(cast(Any, boxes))}) detected. Selecting the largest one for attendance.") # type: ignore
                 for i, box in enumerate(boxes):
                     area = (box[2] - box[0]) * (box[3] - box[1])
                     if area > max_area:
@@ -732,7 +733,7 @@ class AttendanceSystem:
                 selected_idx = 0
 
             # Process the single face
-            print("✅ Face detected. Verifying identity...")
+            print("? Face detected. Verifying identity...")
             box = cast(Any, boxes)[selected_idx] # type: ignore
             
             # Ensure we get the correct face tensor
@@ -740,12 +741,12 @@ class AttendanceSystem:
             faces = self.mtcnn(img)
             
             if faces is None or (isinstance(faces, list) and len(cast(Any, faces)) == 0): # type: ignore
-                print("❌ Attendance Failed: Face detection inconsistent.")
+                print("[X] Attendance Failed: Face detection inconsistent.")
                 return
 
             if isinstance(faces, list):
                 if selected_idx >= len(cast(Any, faces)): # type: ignore
-                    print("❌ Attendance Failed: Selected face index out of bounds.")
+                    print("[X] Attendance Failed: Selected face index out of bounds.")
                     return
                 face_tensor = cast(Any, faces)[selected_idx] # type: ignore
             else:
@@ -770,7 +771,7 @@ class AttendanceSystem:
             else:
                 color = "orange"
                 label = "Unknown"
-                print("  ⚠️  Identity not recognized.")
+                print("  [WARN]  Identity not recognized.")
 
             # visual - Using OpenCV for reliable drawing
             # Convert PIL to BGR for OpenCV
@@ -802,17 +803,17 @@ class AttendanceSystem:
             output_filename = f"attendance_{os.path.basename(image_path)}"
             save_path = os.path.join('output', output_filename)
             cv2.imwrite(save_path, img_cv)
-            print(f"✅ Processed image saved to {save_path}")
+            print(f"? Processed image saved to {save_path}")
             
             # Popup display
-            print("📷 Displaying result... Press any key to close the window.")
+            print("[CAMERA] Displaying result... Press any key to close the window.")
             cv2.namedWindow("Attendance Result", cv2.WINDOW_NORMAL)
             cv2.imshow("Attendance Result", img_cv)
             cv2.waitKey(0)
             cv2.destroyAllWindows()
 
         except Exception as e:
-            print(f"❌ Error processing attendance: {e}")
+            print(f"[X] Error processing attendance: {e}")
 
     async def recognize_image_bytes(self, image_bytes: bytes, mark_attendance: bool = True):
         """Recognize a face from image bytes (e.g., from a browser capture).
@@ -930,13 +931,13 @@ class AttendanceSystem:
           but does NOT record attendance; when return_name=True it returns the
           matched person's name (or None on failure).
         """
-        print(f"\n🎥 Starting Live Attendance Mode (Camera Index: {camera_index})...")
+        print(f"\n? Starting Live Attendance Mode (Camera Index: {camera_index})...")
         print("Scaning for faces... (Press 'q' to quit manually)")
 
         cap = cv2.VideoCapture(camera_index)
         
         if not cap.isOpened():
-            print(f"❌ Error: Could not open camera with index {camera_index}.")
+            print(f"[X] Error: Could not open camera with index {camera_index}.")
             return
 
         # Optimization & Accuracy params
@@ -960,7 +961,7 @@ class AttendanceSystem:
         while True:
             ret, frame = cap.read()
             if not ret:
-                print("❌ Error: Failed to grab frame.")
+                print("[X] Error: Failed to grab frame.")
                 break
 
             # 1. Lighting Robustness (CLAHE)
@@ -1090,7 +1091,7 @@ class AttendanceSystem:
             # Auto-Close Logic
             if success_trigger:
                 if (datetime.now() - cast(Any, success_timer_start)).total_seconds() > 1.0: # type: ignore
-                    print(f"✅ Auto-closing after success for {current_match_name}")
+                    print(f"? Auto-closing after success for {current_match_name}")
                     break
 
             if cv2.waitKey(1) & 0xFF == ord('q'):
@@ -1118,7 +1119,7 @@ class AttendanceSystem:
             django.setup()
             from attendance.models import AttendanceRecord  # type: ignore
         except Exception as exc:
-            print(f"❌ Could not initialise Django ORM: {exc}")
+            print(f"[X] Could not initialise Django ORM: {exc}")
             return
 
         res_loc: Any = await check_location_allowed() # type: ignore
@@ -1128,13 +1129,13 @@ class AttendanceSystem:
         time_str = timestamp.strftime("%H:%M:%S")
 
         if not allowed:
-            print(f"❌ Attendance recorded as 'out of radius': {msg} at ({lat}, {lon})")
+            print(f"[X] Attendance recorded as 'out of radius': {msg} at ({lat}, {lon})")
             status = AttendanceRecord.STATUS_OUT_OF_RADIUS
             time_value = None
         else:
             status = AttendanceRecord.STATUS_PRESENT
             time_value = timestamp.time()
-            print(f"📝 Attendance recorded for {name} at {time_str} (Local Time) at ({lat}, {lon})")
+            print(f"? Attendance recorded for {name} at {time_str} (Local Time) at ({lat}, {lon})")
 
         try:
             AttendanceRecord.objects.create(  # type: ignore
@@ -1145,9 +1146,9 @@ class AttendanceSystem:
                 latitude=lat,
                 longitude=lon,
             )
-            print("✅ Attendance saved to Django database.")
+            print("? Attendance saved to Django database.")
         except Exception as exc:
-            print(f"❌ Failed to save attendance to database: {exc}")
+            print(f"[X] Failed to save attendance to database: {exc}")
 
 
 # NOTE: admin_set_location() removed from menu - location is now set in code above.
@@ -1179,7 +1180,7 @@ async def async_main():
         if choice == '1':
             name = input("Enter Name: ").strip()
             if not name:
-                print("❌ Name cannot be empty.")
+                print("[X] Name cannot be empty.")
                 continue
 
             print("\n--- Registration Method ---")
@@ -1195,7 +1196,7 @@ async def async_main():
                 cam_idx = int(cam_idx_str) if cam_idx_str else 0
                 system.register_from_camera(name, cam_idx)
             else:
-                print("❌ Invalid choice.")
+                print("[X] Invalid choice.")
 
         elif choice == '2':
             cam_idx_str = input("Enter Camera Index (default 0): ").strip()
@@ -1206,7 +1207,7 @@ async def async_main():
             print("Exiting...")
             break
         else:
-            print("❌ Invalid choice. Please enter 1, 2, or 3.")
+            print("[X] Invalid choice. Please enter 1, 2, or 3.")
 
 def main():
     asyncio.run(async_main())

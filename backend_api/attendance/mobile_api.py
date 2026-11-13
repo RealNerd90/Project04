@@ -1,7 +1,11 @@
 import json
 import base64
 import os
-from django.http import JsonResponse, HttpRequest
+import io
+import time
+import urllib.parse
+from PIL import Image, ImageOps
+from django.http import JsonResponse, HttpRequest, HttpResponse, HttpResponseNotFound, FileResponse
 from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
@@ -37,26 +41,48 @@ def mobile_register(request: HttpRequest) -> JsonResponse:
             name=name,
             email=email,
             password=password,
-            account_role="employee"
+            account_role="",
+            dob_display="",
         )
         
         # Save images
         if images:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            student_dir = os.path.join(base_dir, "registered_faces", name)
-            os.makedirs(student_dir, exist_ok=True)
+            reg_dir = os.path.join(base_dir, "registered_faces", name)
+            media_dir = os.path.join(base_dir, "media", name)
+            os.makedirs(reg_dir, exist_ok=True)
+            os.makedirs(media_dir, exist_ok=True)
             
             for i, b64_img in enumerate(images):
                 try:
-                    # Clean the base64 string if it contains data URL scheme
                     if "," in b64_img:
                         b64_img = b64_img.split(",")[1]
                         
                     img_data = base64.b64decode(b64_img)
-                    with open(os.path.join(student_dir, f"front_{i+1}.jpg"), "wb") as f:
-                        f.write(img_data)
+                    img = Image.open(io.BytesIO(img_data))
+                    img = ImageOps.exif_transpose(img).convert("RGB")
+                    
+                    filename = f"front_{i+1}.jpg"
+                    img.save(os.path.join(reg_dir, filename), "JPEG", quality=95)
+                    img.save(os.path.join(media_dir, filename), "JPEG", quality=95)
                 except Exception as e:
                     print(f"Error saving image {i}: {e}")
+
+            # Invalidate face embeddings cache so new face vectors are fresh
+            cache_path = os.path.join(base_dir, "media", "_embeddings_cache.pt")
+            if os.path.exists(cache_path):
+                try:
+                    os.remove(cache_path)
+                except Exception:
+                    pass
+
+            # Reload singleton face recognition model
+            try:
+                from .face_system import get_system
+                system = get_system()
+                system.load_database()
+            except Exception as reload_err:
+                print(f"[REGISTER] Database reload warning: {reload_err}")
                     
         return JsonResponse({
             "success": True,
@@ -75,22 +101,12 @@ def mobile_login(request: HttpRequest) -> JsonResponse:
         data = json.loads(request.body)
         email_or_name = (data.get("username") or "").strip()
         password = (data.get("password") or "").strip()
-        
-        user = RegisteredUser.objects.filter(name__iexact=email_or_name).first()
-        if not user:
-            user = RegisteredUser.objects.filter(email__iexact=email_or_name).first()
-            
-        if user and not user.is_deleted:
-            if user.password == password or (not user.password and password == ""):
-                return JsonResponse({
-                    "success": True, 
-                    "user_id": user.id, 
-                    "name": user.name, 
-                    "role": user.account_role,
-                    "message": "Login successful"
-                })
-        
-        from .models import AdminAccount
+
+        from .models import AdminAccount, SystemSetting
+        system_setting = SystemSetting.objects.first()
+        session_timeout = system_setting.session_timeout if system_setting else 60
+
+        # Check Admin Account first (admins can always log in, even in maintenance mode)
         admin = AdminAccount.objects.filter(email__iexact=email_or_name).first()
         if admin and admin.check_password(password):
             return JsonResponse({
@@ -98,8 +114,63 @@ def mobile_login(request: HttpRequest) -> JsonResponse:
                 "user_id": admin.id,
                 "name": "Admin",
                 "role": "admin",
+                "session_timeout": session_timeout,
                 "message": "Login successful"
             })
+        
+        # Check Regular User Account
+        user = RegisteredUser.objects.filter(name__iexact=email_or_name, is_deleted=False).first()
+        if not user:
+            user = RegisteredUser.objects.filter(email__iexact=email_or_name, is_deleted=False).first()
+            
+        if user:
+            # 1. Enforce Maintenance Mode for normal users
+            if system_setting and system_setting.maintenance_mode:
+                return JsonResponse({
+                    "success": False,
+                    "error": "The system is currently in Maintenance Mode. Only administrators can log in at this time."
+                }, status=403)
+
+            # 2. Enforce Account Lockout (Max Login Attempts)
+            if user.locked_until and user.locked_until > timezone.now():
+                remaining_secs = int((user.locked_until - timezone.now()).total_seconds())
+                remaining_mins = max(1, remaining_secs // 60)
+                return JsonResponse({
+                    "success": False,
+                    "error": f"Account is temporarily locked due to excessive failed attempts. Try again in {remaining_mins} minute(s)."
+                }, status=403)
+
+            # 3. Check credentials
+            if user.password == password or (not user.password and password == ""):
+                # Reset failed login count on successful login
+                user.failed_login_attempts = 0
+                user.locked_until = None
+                user.save(update_fields=["failed_login_attempts", "locked_until"])
+                return JsonResponse({
+                    "success": True, 
+                    "user_id": user.id, 
+                    "name": user.name, 
+                    "role": user.account_role,
+                    "session_timeout": session_timeout,
+                    "message": "Login successful"
+                })
+            else:
+                user.failed_login_attempts += 1
+                max_attempts = system_setting.max_login_attempts if system_setting else 5
+                if user.failed_login_attempts >= max_attempts:
+                    user.locked_until = timezone.now() + timedelta(minutes=15)
+                    user.save(update_fields=["failed_login_attempts", "locked_until"])
+                    return JsonResponse({
+                        "success": False,
+                        "error": f"Account locked for 15 minutes due to {max_attempts} failed login attempts."
+                    }, status=401)
+                else:
+                    user.save(update_fields=["failed_login_attempts"])
+                    rem = max_attempts - user.failed_login_attempts
+                    return JsonResponse({
+                        "success": False,
+                        "error": f"Invalid password. {rem} attempt(s) remaining."
+                    }, status=401)
 
         return JsonResponse({"success": False, "error": "Invalid credentials"}, status=401)
     except Exception as e:
@@ -163,23 +234,25 @@ def mobile_profile(request: HttpRequest) -> JsonResponse:
     if not user:
         return JsonResponse({
             "success": True,
-            "name": name or "Amartya",
-            "full_name": name or "Amartya",
-            "email": "amartyakalita2004@gmail.com",
-            "phone": "+91 98765 43210",
-            "dob_display": "May 15, 1992",
-            "dob_formatted": "May 15, 1992",
+            "name": name or "",
+            "full_name": name or "",
+            "email": "",
+            "phone": "",
+            "dob_display": "",
+            "dob_formatted": "",
             "gender": "Male",
-            "role": "employee",
-            "role_label": "Employee",
-            "is_face_enrolled": True,
+            "role": "",
+            "role_label": "",
+            "is_face_enrolled": False,
+            "avatar_type": "registered",
+            "has_custom_avatar": False,
             "created_at": timezone.now().strftime("%Y-%m-%d %H:%M:%S")
         })
 
     def _format_dob(val: str) -> str:
         raw = (val or "").strip()
         if not raw:
-            return "May 15, 1992"
+            return ""
         for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%B %d, %Y"):
             try:
                 d = datetime.strptime(raw, fmt).date()
@@ -204,14 +277,16 @@ def mobile_profile(request: HttpRequest) -> JsonResponse:
         "success": True,
         "name": user.name,
         "full_name": user.name,
-        "email": user.email or "amartyakalita2004@gmail.com",
+        "email": user.email or "",
         "phone": user.phone or "",
-        "dob_display": user.dob_display or formatted_dob,
-        "dob_formatted": formatted_dob,
+        "dob_display": user.dob_display or "",
+        "dob_formatted": formatted_dob or "",
         "gender": user.gender or "Male",
-        "role": user.account_role or "employee",
-        "role_label": (user.account_role or "employee").capitalize(),
+        "role": user.account_role or "",
+        "role_label": user.account_role.capitalize() if user.account_role else "",
         "is_face_enrolled": has_face,
+        "avatar_type": getattr(user, "avatar_type", "registered"),
+        "has_custom_avatar": bool(getattr(user, "custom_avatar", "")),
         "created_at": user.created_at.strftime("%Y-%m-%d %H:%M:%S")
     })
 
@@ -300,10 +375,10 @@ def mobile_dashboard(request: HttpRequest) -> JsonResponse:
     # 4. Geofence Site Setting
     geo = GeofenceSetting.objects.first()
     geofence_info = {
-        "name": geo.name if geo else "Main Office",
+        "name": geo.name if geo else "Guwahati Central Hub",
         "latitude": geo.latitude if geo else 26.11807,
-        "longitude": geo.longitude if geo else 91.81355,
-        "radius": geo.radius if geo else 500.0,
+        "longitude": geo.longitude if geo else 91.81362,
+        "radius": geo.radius if geo else 100.0,
     }
 
     return JsonResponse({
@@ -350,6 +425,14 @@ def mobile_checkin(request: HttpRequest) -> JsonResponse:
         
         if not name:
             return JsonResponse({"success": False, "error": "Name is required"})
+
+        from .models import SystemSetting
+        system_setting = SystemSetting.objects.first()
+        if system_setting and system_setting.maintenance_mode:
+            return JsonResponse({
+                "success": False,
+                "error": "The system is currently in Maintenance Mode. Attendance check-in is temporarily paused."
+            }, status=403)
             
         today = timezone.localdate()
         now = timezone.localtime(timezone.now()).time()
@@ -391,6 +474,14 @@ def mobile_checkout(request: HttpRequest) -> JsonResponse:
         
         if not name:
             return JsonResponse({"success": False, "error": "Name is required"})
+
+        from .models import SystemSetting
+        system_setting = SystemSetting.objects.first()
+        if system_setting and system_setting.maintenance_mode:
+            return JsonResponse({
+                "success": False,
+                "error": "The system is currently in Maintenance Mode. Attendance check-out is temporarily paused."
+            }, status=403)
             
         today = timezone.localdate()
         now = timezone.localtime(timezone.now()).time()
@@ -603,10 +694,27 @@ def mobile_analytics(request: HttpRequest) -> JsonResponse:
         "records": history,
     })
 
+def _enforce_data_retention_cleanup():
+    """Delete attendance records older than retention_days configured by admin."""
+    try:
+        from .models import SystemSetting, AttendanceRecord
+        setting = SystemSetting.objects.first()
+        if setting and setting.retention_days and setting.retention_days > 0:
+            cutoff = timezone.localdate() - timedelta(days=setting.retention_days)
+            deleted_count, _ = AttendanceRecord.objects.filter(date__lt=cutoff).delete()
+            if deleted_count > 0:
+                print(f"[DATA RETENTION] Cleaned up {deleted_count} expired records prior to {cutoff}")
+    except Exception as e:
+        print(f"[DATA RETENTION] Cleanup error: {e}")
+
+
 @csrf_exempt
 def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
     if request.method != "GET":
         return JsonResponse({"error": "GET method required"}, status=405)
+    
+    # Run automatic data retention cleanup
+    _enforce_data_retention_cleanup()
     
     date_str = request.GET.get("date")
     if date_str:
@@ -620,6 +728,14 @@ def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
     # Total students
     total_students = RegisteredUser.objects.filter(is_deleted=False).count()
     
+    # New students registered on target date
+    new_today = RegisteredUser.objects.filter(is_deleted=False, created_at__date=target_date).count()
+
+    # Geofence site name
+    from .models import GeofenceSetting, SystemSetting
+    geo_setting = GeofenceSetting.objects.first()
+    campus_name = geo_setting.name if geo_setting and geo_setting.name else "Main Campus"
+
     # Today's records
     today_records = AttendanceRecord.objects.filter(date=target_date)
     present_today = today_records.filter(time__isnull=False).values('name').distinct().count()
@@ -634,6 +750,42 @@ def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
     
     # Active now (checked in, not checked out)
     active_now = today_records.filter(time__isnull=False, check_out_time__isnull=True).count()
+
+    # Peak Activity Hour calculation
+    hourly_distribution = {}
+    total_session_seconds = 0
+    completed_sessions = 0
+
+    for r in today_records:
+        if r.time:
+            h = r.time.hour
+            hourly_distribution[h] = hourly_distribution.get(h, 0) + 1
+        if r.time and r.check_out_time:
+            s_dt = datetime.combine(r.date, r.time)
+            e_dt = datetime.combine(r.date, r.check_out_time)
+            if e_dt < s_dt:
+                e_dt += timedelta(days=1)
+            dur = (e_dt - s_dt).total_seconds()
+            if dur > 0:
+                total_session_seconds += dur
+                completed_sessions += 1
+
+    if hourly_distribution:
+        peak_h = max(hourly_distribution, key=hourly_distribution.get)
+        period = "AM" if peak_h < 12 else "PM"
+        disp_h = peak_h if 1 <= peak_h <= 12 else (peak_h - 12 if peak_h > 12 else 12)
+        peak_activity = f"{disp_h:02d}:00 {period}"
+    else:
+        peak_activity = "09:00 AM"
+
+    # Average Session Duration
+    if completed_sessions > 0:
+        avg_secs = int(total_session_seconds / completed_sessions)
+        avg_h = avg_secs // 3600
+        avg_m = (avg_secs % 3600) // 60
+        avg_session = f"{avg_h}h {avg_m}m"
+    else:
+        avg_session = "0h 0m"
     
     # Recent logs for the selected date
     recent_records = today_records.filter(time__isnull=False).order_by('-time')
@@ -659,13 +811,16 @@ def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
             "check_out": r.check_out_time.strftime("%I:%M %p") if r.check_out_time else "",
             "status_text": status_text,
             "status_color": status_color,
-            # We don't have real avatars in AttendanceRecord, so we generate a consistent dummy one
-            "avatar": f"https://api.dicebear.com/7.x/initials/svg?seed={r.name.replace(' ', '+')}"
+            "avatar": f"/api/mobile/user/avatar/?name={urllib.parse.quote(r.name)}"
         })
         
     return JsonResponse({
         "success": True,
         "total_students": total_students,
+        "new_today": new_today,
+        "campus_name": campus_name,
+        "peak_activity": peak_activity,
+        "avg_session": avg_session,
         "attendance_percentage": attendance_percentage,
         "late_arrivals": late_arrivals,
         "active_now": active_now,
@@ -685,6 +840,7 @@ def mobile_admin_geofence_get(request: HttpRequest) -> JsonResponse:
         
     return JsonResponse({
         "success": True,
+        "name": setting.name or "Main Campus",
         "latitude": setting.latitude,
         "longitude": setting.longitude,
         "radius": setting.radius,
@@ -703,6 +859,8 @@ def mobile_admin_geofence_update(request: HttpRequest) -> JsonResponse:
         if not setting:
             setting = GeofenceSetting()
             
+        if 'name' in data and str(data['name']).strip():
+            setting.name = str(data['name']).strip()
         if 'latitude' in data:
             setting.latitude = float(data['latitude'])
         if 'longitude' in data:
@@ -742,8 +900,16 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
                 else:
                     status = "On Leave" # Or missing
                 
-                # Check biometrics - count images in registered_faces
-                bio_status = "Verified"
+                # Check biometrics - count images in registered_faces or media
+                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                user_media_dir = os.path.join(base_dir, "media", user.name)
+                user_reg_dir = os.path.join(base_dir, "registered_faces", user.name)
+                has_faces = False
+                for fdir in [user_media_dir, user_reg_dir]:
+                    if os.path.isdir(fdir) and any(f.lower().endswith((".jpg", ".jpeg", ".png")) for f in os.listdir(fdir)):
+                        has_faces = True
+                        break
+                bio_status = "Verified" if has_faces else "Pending"
                 
                 student_list.append({
                     "id": user.id,
@@ -756,6 +922,7 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
                     "account_role": user.account_role,
                     "status": status,
                     "bio_status": bio_status,
+                    "avatar": f"/api/mobile/user/avatar/?name={urllib.parse.quote(user.name)}",
                     "created_at": user.created_at.strftime("%b %d, %Y") if user.created_at else "Unknown",
                 })
                 
@@ -791,25 +958,47 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
                 name=name,
                 email=email,
                 password=password,
-                account_role="employee"
+                account_role=data.get("role", ""),
+                dob_display=data.get("dob", ""),
             )
             
             if images:
                 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                student_dir = os.path.join(base_dir, "registered_faces", name)
-                os.makedirs(student_dir, exist_ok=True)
+                reg_dir = os.path.join(base_dir, "registered_faces", name)
+                media_dir = os.path.join(base_dir, "media", name)
+                os.makedirs(reg_dir, exist_ok=True)
+                os.makedirs(media_dir, exist_ok=True)
                 
                 for i, b64_img in enumerate(images):
                     if not b64_img: continue
                     try:
-                        import base64
                         if "," in b64_img:
                             b64_img = b64_img.split(",")[1]
                         img_data = base64.b64decode(b64_img)
-                        with open(os.path.join(student_dir, f"front_{i+1}.jpg"), "wb") as f:
-                            f.write(img_data)
+                        img = Image.open(io.BytesIO(img_data))
+                        img = ImageOps.exif_transpose(img).convert("RGB")
+                        
+                        filename = f"front_{i+1}.jpg"
+                        img.save(os.path.join(reg_dir, filename), "JPEG", quality=95)
+                        img.save(os.path.join(media_dir, filename), "JPEG", quality=95)
                     except Exception as e:
                         print(f"Error saving image {i}: {e}")
+
+                # Invalidate face embeddings cache
+                cache_path = os.path.join(base_dir, "media", "_embeddings_cache.pt")
+                if os.path.exists(cache_path):
+                    try:
+                        os.remove(cache_path)
+                    except Exception:
+                        pass
+
+                # Reload singleton face recognition model
+                try:
+                    from .face_system import get_system
+                    system = get_system()
+                    system.load_database()
+                except Exception as reload_err:
+                    print(f"[ADMIN ENROLL] Database reload warning: {reload_err}")
                         
             return JsonResponse({"success": True, "message": "Student created successfully", "user_id": user.id})
         except Exception as e:
@@ -841,31 +1030,51 @@ def mobile_admin_student_update(request: HttpRequest, user_id: int) -> JsonRespo
         
         name = data.get("name", "").strip()
         email = data.get("email", "").strip()
+        role = data.get("role")
+        dob = data.get("dob")
+        gender = data.get("gender")
+        phone = data.get("phone")
         
         if name:
             # Check if name is taken by another user
             if RegisteredUser.objects.filter(name__iexact=name).exclude(id=user_id).exists():
                 return JsonResponse({"success": False, "error": "Name already in use"})
             
-            # If name is changed, rename the biometrics folder
+            # If name is changed, rename the biometrics folders
             if name != user.name:
                 old_name = user.name
                 user.name = name
                 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                old_dir = os.path.join(base_dir, "registered_faces", old_name)
-                new_dir = os.path.join(base_dir, "registered_faces", name)
-                if os.path.exists(old_dir):
+                old_reg = os.path.join(base_dir, "registered_faces", old_name)
+                new_reg = os.path.join(base_dir, "registered_faces", name)
+                old_med = os.path.join(base_dir, "media", old_name)
+                new_med = os.path.join(base_dir, "media", name)
+                import shutil
+                if os.path.exists(old_reg):
                     try:
-                        import shutil
-                        shutil.move(old_dir, new_dir)
+                        shutil.move(old_reg, new_reg)
                     except Exception as e:
-                        print(f"Failed to rename biometrics folder: {e}")
+                        print(f"Failed to rename reg folder: {e}")
+                if os.path.exists(old_med):
+                    try:
+                        shutil.move(old_med, new_med)
+                    except Exception as e:
+                        print(f"Failed to rename media folder: {e}")
             
         if email:
             if RegisteredUser.objects.filter(email__iexact=email).exclude(id=user_id).exists():
                 return JsonResponse({"success": False, "error": "Email already in use"})
             user.email = email
             
+        if role is not None:
+            user.account_role = str(role).strip()
+        if dob is not None:
+            user.dob_display = str(dob).strip()
+        if gender is not None:
+            user.gender = str(gender).strip()
+        if phone is not None:
+            user.phone = str(phone).strip()
+
         user.save()
         return JsonResponse({"success": True, "message": "Student updated successfully"})
     except RegisteredUser.DoesNotExist:
@@ -1024,14 +1233,14 @@ def mobile_settings_get(request: HttpRequest) -> JsonResponse:
 
         return JsonResponse({
             "success": True,
-            "attendance_alert": system_setting.enable_reminder_sound,
+            "attendance_alert": user.attendance_alert if user else True,
             "reminder_time": reminder_time_str,
             "reminder_time_display": reminder_time_display,
             "reminder_interval": system_setting.reminder_interval or "Daily Reminders",
-            "selected_sound": "Sound 1 (Standard Chime)",
+            "selected_sound": user.selected_sound if user else "Sound 1 (Standard Chime)",
             "sounds": sound_list,
             "email": email,
-            "theme": "system",
+            "theme": user.theme if user else "light",
             "full_name": user.name if user else "Amartya",
         })
     except Exception as e:
@@ -1046,24 +1255,23 @@ def mobile_settings_update(request: HttpRequest) -> JsonResponse:
     try:
         data = json.loads(request.body.decode("utf-8") or "{}")
         
-        # Update system-wide reminder / sound preference if provided
-        if "attendance_alert" in data:
-            setting = SystemSetting.objects.first()
-            if setting:
-                setting.enable_reminder_sound = bool(data["attendance_alert"])
-                setting.save()
-                
-        # Update user's email if provided
-        if "email" in data and data["email"].strip():
-            user_name = data.get("name") or ""
-            user = None
-            if user_name:
-                user = RegisteredUser.objects.filter(Q(name__iexact=user_name) | Q(email__iexact=user_name), is_deleted=False).first()
-            if not user:
-                user = RegisteredUser.objects.filter(is_deleted=False).first()
-            if user:
+        user_name = data.get("name") or ""
+        user = None
+        if user_name:
+            user = RegisteredUser.objects.filter(Q(name__iexact=user_name) | Q(email__iexact=user_name), is_deleted=False).first()
+        if not user:
+            user = RegisteredUser.objects.filter(is_deleted=False).first()
+
+        if user:
+            if "attendance_alert" in data:
+                user.attendance_alert = bool(data["attendance_alert"])
+            if "selected_sound" in data and data["selected_sound"]:
+                user.selected_sound = str(data["selected_sound"]).strip()
+            if "theme" in data and data["theme"]:
+                user.theme = str(data["theme"]).strip()
+            if "email" in data and data["email"].strip():
                 user.email = data["email"].strip()
-                user.save()
+            user.save()
                 
         return JsonResponse({
             "success": True,
@@ -1326,6 +1534,449 @@ def mobile_recalibrate_face(request: HttpRequest) -> JsonResponse:
         })
     except Exception as e:
         return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+# -------------------------------------------------------------
+# Admin Settings & Security Mobile APIs
+# -------------------------------------------------------------
+@csrf_exempt
+def mobile_admin_settings_get(request: HttpRequest) -> JsonResponse:
+    """Fetch global system settings, admin email, and reminder sounds library."""
+    try:
+        from .models import SystemSetting, AdminAccount, ReminderSound
+        import re
+
+        setting = SystemSetting.objects.first()
+        if not setting:
+            setting = SystemSetting.objects.create()
+
+        admin_acc = AdminAccount.objects.first()
+        admin_email = admin_acc.email if admin_acc else setting.admin_email
+
+        def _natural_key(name: str):
+            m = re.search(r"(\d+)", name)
+            return int(m.group(1)) if m else 0
+
+        sound_descriptions = {
+            "Sound 1.wav": "Chime default • 128 kbps",
+            "Sound 2.wav": "Soft bell tone • 192 kbps",
+            "Sound 3.wav": "Modern ping • 256 kbps",
+            "Sound 4.wav": "Echo pulse • 128 kbps",
+            "Sound 5.wav": "Marimba tone • 160 kbps",
+            "Sound 6.wav": "Clear ping • 192 kbps",
+            "Sound 7.wav": "Echo ding • 128 kbps",
+            "Sound 8.wav": "Harp melody • 256 kbps",
+            "Sound 9.wav": "Classic bell • 192 kbps",
+            "Sound 10.wav": "Modern alert • 320 kbps",
+        }
+
+        db_sounds = list(ReminderSound.objects.all())
+        db_sounds.sort(key=lambda s: _natural_key(s.name))
+
+        sounds_data = []
+        for s in db_sounds:
+            file_name = s.name
+            desc = sound_descriptions.get(file_name, "Audio alert • 128 kbps")
+            url = s.file.url if s.file else f"/media/{file_name}"
+            sounds_data.append({
+                "id": s.id,
+                "name": file_name,
+                "description": desc,
+                "url": url,
+            })
+
+        # Format session timeout label
+        timeout_seconds = setting.session_timeout
+        timeout_label = "1 Minute"
+        if timeout_seconds == 60:
+            timeout_label = "1 Minute"
+        elif timeout_seconds == 300:
+            timeout_label = "5 Minutes"
+        elif timeout_seconds == 900:
+            timeout_label = "15 Minutes"
+        elif timeout_seconds == 1800:
+            timeout_label = "30 Minutes"
+        elif timeout_seconds == 3600:
+            timeout_label = "1 Hour"
+        elif timeout_seconds == 7200:
+            timeout_label = "2 Hours"
+        elif timeout_seconds == 14400:
+            timeout_label = "4 Hours"
+        elif timeout_seconds == 28800:
+            timeout_label = "8 Hours"
+        elif timeout_seconds > 0:
+            mins = timeout_seconds // 60 if timeout_seconds >= 60 else timeout_seconds
+            timeout_label = f"{mins} Minute{'s' if mins != 1 else ''}"
+
+        # Format reminder time
+        r_time_str = setting.reminder_time.strftime("%H:%M") if setting.reminder_time else "14:26"
+        try:
+            r_dt = datetime.strptime(r_time_str, "%H:%M")
+            r_time_display = r_dt.strftime("%I:%M %p")
+        except Exception:
+            r_time_display = "02:26 PM"
+
+        return JsonResponse({
+            "success": True,
+            "session_timeout": setting.session_timeout,
+            "session_timeout_label": timeout_label,
+            "max_login_attempts": setting.max_login_attempts,
+            "maintenance_mode": setting.maintenance_mode,
+            "retention_days": setting.retention_days,
+            "admin_email": admin_email,
+            "is_muted": admin_acc.is_muted if admin_acc else False,
+            "reminder_interval": setting.reminder_interval or "Daily Reminders",
+            "reminder_time": r_time_str,
+            "reminder_time_display": r_time_display,
+            "enable_reminder_sound": setting.enable_reminder_sound,
+            "sounds": sounds_data,
+        })
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_admin_settings_update(request: HttpRequest) -> JsonResponse:
+    """Save global system settings."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+        from .models import SystemSetting, AdminAccount
+
+        setting = SystemSetting.objects.first()
+        if not setting:
+            setting = SystemSetting.objects.create()
+
+        if "is_muted" in data:
+            admin_acc = AdminAccount.objects.first()
+            if admin_acc:
+                admin_acc.is_muted = bool(data["is_muted"])
+                admin_acc.save(update_fields=["is_muted"])
+
+        if "session_timeout" in data:
+            raw_timeout = data["session_timeout"]
+            if isinstance(raw_timeout, int):
+                setting.session_timeout = raw_timeout
+            elif isinstance(raw_timeout, str):
+                label_to_sec = {
+                    "1 Minute": 60,
+                    "5 Minutes": 300,
+                    "15 Minutes": 900,
+                    "30 Minutes": 1800,
+                    "1 Hour": 3600,
+                    "2 Hours": 7200,
+                    "4 Hours": 14400,
+                    "8 Hours": 28800,
+                }
+                setting.session_timeout = label_to_sec.get(raw_timeout, 60)
+
+        if "max_login_attempts" in data:
+            try:
+                setting.max_login_attempts = int(data["max_login_attempts"])
+            except (ValueError, TypeError):
+                pass
+
+        if "maintenance_mode" in data:
+            setting.maintenance_mode = bool(data["maintenance_mode"])
+
+        if "retention_days" in data:
+            try:
+                setting.retention_days = int(data["retention_days"])
+            except (ValueError, TypeError):
+                pass
+
+        if "admin_email" in data and data["admin_email"].strip():
+            new_email = data["admin_email"].strip()
+            setting.admin_email = new_email
+            admin_acc = AdminAccount.objects.first()
+            if admin_acc:
+                admin_acc.email = new_email
+                admin_acc.save()
+
+        if "reminder_interval" in data:
+            setting.reminder_interval = str(data["reminder_interval"])
+
+        if "reminder_time" in data:
+            t_str = str(data["reminder_time"]).strip()
+            parsed_time = None
+            for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p"):
+                try:
+                    parsed_time = datetime.strptime(t_str, fmt).time()
+                    break
+                except ValueError:
+                    pass
+            if parsed_time:
+                setting.reminder_time = parsed_time
+
+        if "enable_reminder_sound" in data:
+            setting.enable_reminder_sound = bool(data["enable_reminder_sound"])
+
+        setting.save()
+
+        return JsonResponse({
+            "success": True,
+            "message": "Configuration saved successfully.",
+        })
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_admin_settings_reset(request: HttpRequest) -> JsonResponse:
+    """Reset system settings back to original defaults."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        from .models import SystemSetting
+        setting = SystemSetting.objects.first()
+        if not setting:
+            setting = SystemSetting.objects.create()
+
+        setting.session_timeout = 60
+        setting.max_login_attempts = 5
+        setting.maintenance_mode = False
+        setting.retention_days = 90
+        setting.admin_email = "admin@gmail.com"
+        setting.reminder_interval = "Daily Reminders"
+        setting.reminder_time = datetime.strptime("14:26", "%H:%M").time()
+        setting.enable_reminder_sound = True
+        setting.save()
+
+        return JsonResponse({
+            "success": True,
+            "message": "Settings have been reset to factory defaults.",
+        })
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_admin_change_password(request: HttpRequest) -> JsonResponse:
+    """Validate current password and set new admin password."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+        current_password = data.get("current_password", "").strip()
+        new_password = data.get("new_password", "").strip()
+        confirm_password = data.get("confirm_password", "").strip()
+
+        from .models import AdminAccount
+        admin_user = AdminAccount.objects.first()
+        if not admin_user:
+            return JsonResponse({"success": False, "error": "Admin account not found."}, status=404)
+
+        if not admin_user.check_password(current_password):
+            return JsonResponse({"success": False, "error": "Current password is incorrect."}, status=400)
+
+        if not new_password:
+            return JsonResponse({"success": False, "error": "New password cannot be empty."}, status=400)
+
+        if new_password != confirm_password:
+            return JsonResponse({"success": False, "error": "New passwords do not match."}, status=400)
+
+        if len(new_password) < 6:
+            return JsonResponse({"success": False, "error": "New password must be at least 6 characters long."}, status=400)
+
+        admin_user.set_password(new_password)
+        admin_user.save()
+
+        return JsonResponse({
+            "success": True,
+            "message": "Admin password updated successfully.",
+        })
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_admin_sound_upload(request: HttpRequest) -> JsonResponse:
+    """Upload custom reminder sound."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        from .models import ReminderSound
+        import os
+
+        file = request.FILES.get("sound_upload") or request.FILES.get("file")
+        if not file:
+            return JsonResponse({"success": False, "error": "No audio file provided."}, status=400)
+
+        if file.size > 3 * 1024 * 1024:
+            return JsonResponse({"success": False, "error": "File exceeds maximum size of 3MB."}, status=400)
+
+        ext = os.path.splitext(file.name)[1].lower()
+        if ext not in [".mp3", ".wav"]:
+            return JsonResponse({"success": False, "error": "Only MP3 and WAV audio formats are allowed."}, status=400)
+
+        sound = ReminderSound.objects.create(name=file.name, file=file)
+        
+        size_kb = file.size // 1024
+        desc = f"Custom audio • {size_kb} KB"
+
+        return JsonResponse({
+            "success": True,
+            "message": "Sound uploaded successfully.",
+            "sound": {
+                "id": sound.id,
+                "name": sound.name,
+                "description": desc,
+                "url": sound.file.url if sound.file else f"/media/{sound.name}",
+            }
+        })
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_admin_sound_delete(request: HttpRequest, sound_id: int) -> JsonResponse:
+    """Delete a reminder sound from database and filesystem."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        from .models import ReminderSound
+        sound = ReminderSound.objects.filter(id=sound_id).first()
+        if not sound:
+            return JsonResponse({"success": False, "error": "Sound not found."}, status=404)
+
+        if sound.file:
+            try:
+                sound.file.delete(save=False)
+            except Exception:
+                pass
+        sound.delete()
+        return JsonResponse({"success": True, "message": "Sound deleted successfully."})
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
+
+@csrf_exempt
+def mobile_user_avatar(request: HttpRequest) -> HttpResponse:
+    """Return the frontal face photo or custom profile photo for the requested user."""
+    name = (request.GET.get("name") or "").strip()
+    if not name:
+        return HttpResponseNotFound("User name required")
+        
+    user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name), is_deleted=False).first()
+    if user and user.avatar_type == "none":
+        return HttpResponseNotFound("Avatar removed by user")
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    
+    # 1. If user has custom avatar and it exists
+    if user and user.avatar_type == "custom" and user.custom_avatar:
+        custom_path = os.path.join(base_dir, user.custom_avatar.replace("/", os.sep))
+        if os.path.isfile(custom_path):
+            return FileResponse(open(custom_path, "rb"), content_type="image/jpeg")
+
+    # 2. Check media/<name> and registered_faces/<name>
+    target_name = user.name if user else name
+    dirs_to_check = [
+        os.path.join(base_dir, "media", target_name),
+        os.path.join(base_dir, "registered_faces", target_name),
+        os.path.join(base_dir, "media", name),
+        os.path.join(base_dir, "registered_faces", name),
+    ]
+    
+    candidate_files = [
+        "front_1.jpg", "front.jpg", "front_2.jpg", "front_3.jpg", "face.jpg"
+    ]
+    
+    for folder in dirs_to_check:
+        if os.path.isdir(folder):
+            for fname in candidate_files:
+                fpath = os.path.join(folder, fname)
+                if os.path.isfile(fpath):
+                    return FileResponse(open(fpath, "rb"), content_type="image/jpeg")
+            for f in os.listdir(folder):
+                if f.lower().endswith((".jpg", ".jpeg", ".png")):
+                    return FileResponse(open(os.path.join(folder, f), "rb"), content_type="image/jpeg")
+                    
+    return HttpResponseNotFound("Avatar image not found")
+
+
+@csrf_exempt
+def mobile_user_avatar_update(request: HttpRequest) -> JsonResponse:
+    """Update profile picture: upload custom image, remove, or reset to registered face."""
+    if request.method != "POST":
+        return JsonResponse({"success": False, "error": "POST method required"}, status=405)
+    
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+        name = (data.get("name") or data.get("userName") or "").strip()
+        action = (data.get("action") or "upload").strip().lower()
+        
+        if not name:
+            return JsonResponse({"success": False, "error": "User name required"}, status=400)
+            
+        user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name), is_deleted=False).first()
+        if not user:
+            return JsonResponse({"success": False, "error": "User not found"}, status=404)
+            
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        
+        if action == "remove":
+            user.avatar_type = "none"
+            user.save()
+            return JsonResponse({
+                "success": True,
+                "action": "remove",
+                "avatar_type": "none",
+                "message": "Profile picture removed successfully"
+            })
+            
+        elif action == "default":
+            user.avatar_type = "registered"
+            user.save()
+            return JsonResponse({
+                "success": True,
+                "action": "default",
+                "avatar_type": "registered",
+                "message": "Profile picture reset to default registered face"
+            })
+            
+        elif action == "upload":
+            raw_b64 = data.get("image") or ""
+            if not raw_b64:
+                return JsonResponse({"success": False, "error": "Image data required"}, status=400)
+                
+            if "," in raw_b64:
+                raw_b64 = raw_b64.split(",", 1)[1]
+                
+            img_bytes = base64.b64decode(raw_b64)
+            if len(img_bytes) < 100:
+                return JsonResponse({"success": False, "error": "Invalid image payload"}, status=400)
+                
+            # Create media/custom_avatars directory if needed
+            avatars_dir = os.path.join(base_dir, "media", "custom_avatars")
+            os.makedirs(avatars_dir, exist_ok=True)
+            
+            safe_name = "".join(c for c in user.name if c.isalnum() or c in ("-", "_")).rstrip()
+            filename = f"{safe_name}_{int(time.time())}.jpg"
+            file_path = os.path.join(avatars_dir, filename)
+            
+            with open(file_path, "wb") as f:
+                f.write(img_bytes)
+                
+            user.custom_avatar = os.path.join("media", "custom_avatars", filename).replace("\\", "/")
+            user.avatar_type = "custom"
+            user.save()
+            
+            return JsonResponse({
+                "success": True,
+                "action": "upload",
+                "avatar_type": "custom",
+                "avatar_url": f"/api/mobile/user/avatar/?name={urllib.parse.quote(user.name)}&t={int(time.time())}",
+                "message": "Profile picture uploaded successfully"
+            })
+            
+        else:
+            return JsonResponse({"success": False, "error": f"Unknown action '{action}'"}, status=400)
+            
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
+
 
 
 

@@ -696,15 +696,34 @@ class _AdminAddStudentScreenState extends State<AdminAddStudentScreen> {
                   color: isVerified ? const Color(0xFFEFF6FF) : const Color(0xFFF1F5F9),
                   shape: BoxShape.circle,
                 ),
+                alignment: Alignment.center,
                 child: ClipOval(
-                  child: Transform.scale(
-                    scale: 1.15,
-                    child: Image.asset(
-                      _getFaceImageAsset(index),
-                      fit: BoxFit.cover,
-                      alignment: Alignment.center,
-                    ),
-                  ),
+                  child: isVerified && _capturedImages[index] != null
+                      ? Image.memory(
+                          base64Decode(_capturedImages[index]!.contains(',')
+                              ? _capturedImages[index]!.split(',').last
+                              : _capturedImages[index]!),
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                          alignment: Alignment.center,
+                          errorBuilder: (context, error, stackTrace) => Padding(
+                            padding: const EdgeInsets.all(5.0),
+                            child: Image.asset(
+                              _getFaceImageAsset(index),
+                              fit: BoxFit.contain,
+                              alignment: Alignment.center,
+                            ),
+                          ),
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.all(5.0),
+                          child: Image.asset(
+                            _getFaceImageAsset(index),
+                            fit: BoxFit.contain,
+                            alignment: Alignment.center,
+                          ),
+                        ),
                 ),
               ),
               if (isVerified)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from typing import Optional
+from django.conf import settings
 
 from attendance_system import AttendanceSystem
 
@@ -15,6 +17,7 @@ def get_system() -> AttendanceSystem:
     """
     global _system
     if _system is None:
-        _system = AttendanceSystem(database_path="media")
+        media_path = str(settings.BASE_DIR / "media") if hasattr(settings, "BASE_DIR") else "media"
+        _system = AttendanceSystem(database_path=media_path)
     return _system
 

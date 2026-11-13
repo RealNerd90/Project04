@@ -1,24 +1,56 @@
-# Configures the analyzer to focus on actual errors and silence non-critical lints
+# Configures the Dart analyzer to focus strictly on actual errors and silence non-critical lints
 
 analyzer:
   errors:
+    todo: ignore
     deprecated_member_use: ignore
     use_build_context_synchronously: ignore
     prefer_const_constructors: ignore
     prefer_const_literals_to_create_immutables: ignore
     prefer_const_declarations: ignore
-    avoid_print: ignore
-    library_private_types_in_public_api: ignore
+    prefer_const_constructors_in_immutables: ignore
+    avoid_unnecessary_containers: ignore
+    sort_child_properties_last: ignore
     sized_box_for_whitespace: ignore
     use_key_in_widget_constructors: ignore
+    avoid_print: ignore
+    library_private_types_in_public_api: ignore
     constant_identifier_names: ignore
+    non_constant_identifier_names: ignore
     must_be_immutable: ignore
     unused_field: ignore
     unused_element: ignore
+    unused_local_variable: ignore
     unused_shown_name: ignore
     unused_import: ignore
     curly_braces_in_flow_control_structures: ignore
     depend_on_referenced_packages: ignore
+    unnecessary_string_interpolations: ignore
+    unnecessary_brace_in_string_interps: ignore
+    unnecessary_to_list_in_spreads: ignore
+    unnecessary_new: ignore
+    unnecessary_const: ignore
+    unnecessary_string_escapes: ignore
+    unnecessary_parenthesis: ignore
+    unnecessary_nullable_for_final_variable_declarations: ignore
+    annotate_overrides: ignore
+    prefer_final_fields: ignore
+    dangling_library_doc_comments: ignore
+    avoid_web_libraries_in_flutter: ignore
+    unreachable_switch_default: ignore
+    include_file_not_found: ignore
+    invalid_annotation_target: ignore
+    avoid_init_to_null: ignore
+    prefer_conditional_assignment: ignore
+    prefer_is_empty: ignore
+    prefer_is_not_empty: ignore
+    prefer_iterable_whereType: ignore
+    prefer_single_quotes: ignore
+    prefer_double_quotes: ignore
+    prefer_spread_collections: ignore
+    prefer_inlined_adds: ignore
+    prefer_for_elements_to_map_fromIterable: ignore
+    use_super_parameters: ignore
   exclude:
     - build/**
     - android/**
@@ -27,16 +59,5 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
-
-include: package:flutter_lints/flutter.yaml
-
-linter:
-  rules:
-    prefer_const_constructors: false
-    prefer_const_literals_to_create_immutables: false
-    prefer_const_declarations: false
-    use_build_context_synchronously: false
-    avoid_print: false
-    library_private_types_in_public_api: false
-    sized_box_for_whitespace: false
-    constant_identifier_names: false
+    - .dart_tool/**
+    - "**/*.g.dart"

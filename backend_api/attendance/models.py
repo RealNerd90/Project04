@@ -11,7 +11,14 @@ class RegisteredUser(models.Model):
     phone = models.CharField(max_length=50, blank=True, default="")
     dob_display = models.CharField(max_length=64, blank=True, default="")
     gender = models.CharField(max_length=16, blank=True, default="")
-    account_role = models.CharField(max_length=16, blank=True, default="employee")
+    account_role = models.CharField(max_length=16, blank=True, default="")
+    attendance_alert = models.BooleanField(default=True)
+    selected_sound = models.CharField(max_length=255, default="Sound 1 (Standard Chime)")
+    theme = models.CharField(max_length=32, default="light")
+    custom_avatar = models.CharField(max_length=255, blank=True, default="")
+    avatar_type = models.CharField(max_length=32, default="registered")  # 'registered', 'custom', 'none'
+    failed_login_attempts = models.IntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
     is_deleted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -57,6 +64,7 @@ class AttendanceRecord(models.Model):
 class AdminAccount(models.Model):
     email = models.EmailField(unique=True)
     password_hash = models.CharField(max_length=256)
+    is_muted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
