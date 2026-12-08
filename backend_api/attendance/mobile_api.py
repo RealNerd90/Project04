@@ -9,85 +9,211 @@ from django.http import JsonResponse, HttpRequest, HttpResponse, HttpResponseNot
 from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q
 from datetime import datetime, date, time as dtime, timedelta
 
 from .models import RegisteredUser, AttendanceRecord, GeofenceSetting, SystemSetting
 from attendance_system import check_location_allowed
 
+
+@csrf_exempt
+def mobile_health(request: HttpRequest) -> JsonResponse:
+    """Fast connectivity health check used by mobile clients for auto-discovery."""
+    return JsonResponse({"ok": True, "success": True, "service": "attendance_pro"})
+
+
+def _is_valid_folder_name(name: str) -> bool:
+    """Reject empty or path-traversal names before building user media directories."""
+    if not name or name in (".", ".."):
+        return False
+    return not any(sep in name for sep in ("/", "\\", "..", "\x00"))
+
+
+def _decode_face_images(images: list) -> list[Image.Image]:
+    """Decode and normalize base64 face captures before mutating database state."""
+    decoded: list[Image.Image] = []
+    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+    for idx, raw_b64 in enumerate(images or []):
+        if not raw_b64 or not isinstance(raw_b64, str):
+            continue
+        try:
+            b64_payload = raw_b64.split(",", 1)[1] if "," in raw_b64 else raw_b64
+            img_data = base64.b64decode(b64_payload)
+            img = Image.open(io.BytesIO(img_data))
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            img.thumbnail((1280, 1280), resample)
+            decoded.append(img)
+        except Exception as exc:
+            print(f"[FACE DECODE] Warning decoding image {idx}: {exc}")
+    return decoded
+
+
+def _save_face_images_and_reload(user_name: str, pil_images: list[Image.Image]) -> None:
+    """Persist captured face images for user_name and update the recognizer index."""
+    if not pil_images:
+        return
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    reg_dir = os.path.join(base_dir, "registered_faces", user_name)
+    media_dir = os.path.join(base_dir, "media", user_name)
+    os.makedirs(reg_dir, exist_ok=True)
+    os.makedirs(media_dir, exist_ok=True)
+
+    # Clear previous captures if re-registering/reactivating the same name
+    for folder in (reg_dir, media_dir):
+        for fname in os.listdir(folder):
+            if fname.lower().endswith((".jpg", ".jpeg", ".png")):
+                try:
+                    os.remove(os.path.join(folder, fname))
+                except OSError:
+                    pass
+
+    for idx, img in enumerate(pil_images):
+        filename = f"front_{idx + 1}.jpg"
+        img.save(os.path.join(reg_dir, filename), "JPEG", quality=92)
+        img.save(os.path.join(media_dir, filename), "JPEG", quality=92)
+
+    # Reload incrementally without deleting _embeddings_cache.pt (mtime cache handles new files)
+    try:
+        from . import face_system
+        already_loaded = face_system._system is not None
+        system = face_system.get_system()
+        if already_loaded:
+            system.load_database()
+    except Exception as reload_err:
+        print(f"[FACE RELOAD] Database reload warning: {reload_err}")
+
+
+def _approval_denied_response(user: RegisteredUser, action: str = "Sign-in") -> JsonResponse | None:
+    """Return a standardized 403 JSON response when user approval is not granted."""
+    denied_status, denial_msg = user.get_access_denial_reason(action=action)
+    if not denial_msg:
+        return None
+    return JsonResponse(
+        {
+            "success": False,
+            "approval_status": denied_status,
+            "error": denial_msg,
+            "message": denial_msg,
+        },
+        status=403,
+    )
+
+
+def _register_user_with_faces(
+    *,
+    name: str,
+    email: str,
+    password: str,
+    images: list,
+    account_role: str = "",
+    dob_display: str = "",
+    require_images: bool = True,
+    approval_status: str = RegisteredUser.APPROVAL_APPROVED,
+) -> tuple[RegisteredUser | None, JsonResponse | None]:
+    """Validate payload, decode images first, and atomically create/reactivate user."""
+    if not name or not password or not email:
+        return None, JsonResponse({"success": False, "error": "Name, email, and password are required"})
+
+    if not _is_valid_folder_name(name):
+        return None, JsonResponse({"success": False, "error": "Name contains invalid characters (/ or \\ are not allowed)"})
+
+    existing_name = (
+        RegisteredUser.objects.filter(name__iexact=name, is_deleted=False)
+        .exclude(approval_status=RegisteredUser.APPROVAL_REJECTED)
+        .first()
+    )
+    if existing_name:
+        if existing_name.approval_status == RegisteredUser.APPROVAL_PENDING:
+            return None, JsonResponse({
+                "success": False,
+                "approval_status": RegisteredUser.APPROVAL_PENDING,
+                "error": "A registration request with this name is already awaiting administrator approval.",
+            })
+        return None, JsonResponse({"success": False, "error": "User with this name already exists"})
+
+    existing_email = (
+        RegisteredUser.objects.filter(email__iexact=email, is_deleted=False)
+        .exclude(approval_status=RegisteredUser.APPROVAL_REJECTED)
+        .first()
+    )
+    if existing_email:
+        if existing_email.approval_status == RegisteredUser.APPROVAL_PENDING:
+            return None, JsonResponse({
+                "success": False,
+                "approval_status": RegisteredUser.APPROVAL_PENDING,
+                "error": "A registration request with this email is already awaiting administrator approval.",
+            })
+        return None, JsonResponse({"success": False, "error": "User with this email already exists"})
+
+    pil_images = _decode_face_images(images)
+    if require_images and not pil_images:
+        return None, JsonResponse({"success": False, "error": "At least one valid face image is required for registration"})
+
+    with transaction.atomic():
+        reusable_user = (
+            RegisteredUser.objects.filter(name__iexact=name)
+            .filter(Q(is_deleted=True) | Q(approval_status=RegisteredUser.APPROVAL_REJECTED))
+            .first()
+        )
+        if reusable_user:
+            reusable_user.name = name
+            reusable_user.email = email
+            reusable_user.password = password
+            reusable_user.account_role = account_role
+            reusable_user.dob_display = dob_display
+            reusable_user.gender = ""
+            reusable_user.approval_status = approval_status
+            reusable_user.avatar_type = "registered"
+            reusable_user.custom_avatar = ""
+            reusable_user.failed_login_attempts = 0
+            reusable_user.locked_until = None
+            reusable_user.is_deleted = False
+            reusable_user.save()
+            user = reusable_user
+        else:
+            user = RegisteredUser.objects.create(
+                name=name,
+                email=email,
+                password=password,
+                account_role=account_role,
+                dob_display=dob_display,
+                approval_status=approval_status,
+            )
+
+    _save_face_images_and_reload(user.name, pil_images)
+    return user, None
+
+
 @csrf_exempt
 def mobile_register(request: HttpRequest) -> JsonResponse:
     if request.method != "POST":
         return JsonResponse({"error": "POST method required"}, status=405)
-    
+
     try:
         data = json.loads(request.body)
         name = (data.get("name") or "").strip()
         email = (data.get("email") or "").strip()
         password = (data.get("password") or "").strip()
         images = data.get("images", [])
-        
-        if not name or not password or not email:
-            return JsonResponse({"success": False, "error": "Name, email, and password are required"})
-            
-        if RegisteredUser.objects.filter(name__iexact=name).exists():
-            return JsonResponse({"success": False, "error": "User with this name already exists"})
-            
-        if RegisteredUser.objects.filter(email__iexact=email).exists():
-            return JsonResponse({"success": False, "error": "User with this email already exists"})
-            
-        # Create user
-        user = RegisteredUser.objects.create(
+
+        user, error_response = _register_user_with_faces(
             name=name,
             email=email,
             password=password,
-            account_role="",
-            dob_display="",
+            images=images,
+            require_images=True,
+            approval_status=RegisteredUser.APPROVAL_PENDING,
         )
-        
-        # Save images
-        if images:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            reg_dir = os.path.join(base_dir, "registered_faces", name)
-            media_dir = os.path.join(base_dir, "media", name)
-            os.makedirs(reg_dir, exist_ok=True)
-            os.makedirs(media_dir, exist_ok=True)
-            
-            for i, b64_img in enumerate(images):
-                try:
-                    if "," in b64_img:
-                        b64_img = b64_img.split(",")[1]
-                        
-                    img_data = base64.b64decode(b64_img)
-                    img = Image.open(io.BytesIO(img_data))
-                    img = ImageOps.exif_transpose(img).convert("RGB")
-                    
-                    filename = f"front_{i+1}.jpg"
-                    img.save(os.path.join(reg_dir, filename), "JPEG", quality=95)
-                    img.save(os.path.join(media_dir, filename), "JPEG", quality=95)
-                except Exception as e:
-                    print(f"Error saving image {i}: {e}")
+        if error_response is not None:
+            return error_response
 
-            # Invalidate face embeddings cache so new face vectors are fresh
-            cache_path = os.path.join(base_dir, "media", "_embeddings_cache.pt")
-            if os.path.exists(cache_path):
-                try:
-                    os.remove(cache_path)
-                except Exception:
-                    pass
-
-            # Reload singleton face recognition model
-            try:
-                from .face_system import get_system
-                system = get_system()
-                system.load_database()
-            except Exception as reload_err:
-                print(f"[REGISTER] Database reload warning: {reload_err}")
-                    
         return JsonResponse({
             "success": True,
-            "message": "Registration successful",
-            "user_id": user.id
+            "approval_status": user.approval_status,
+            "message": "Registration request submitted. Sign-in is disabled until an administrator approves your request.",
+            "user_id": user.id,
         })
     except Exception as e:
         return JsonResponse({"success": False, "error": str(e)}, status=400)
@@ -142,6 +268,11 @@ def mobile_login(request: HttpRequest) -> JsonResponse:
 
             # 3. Check credentials
             if user.password == password or (not user.password and password == ""):
+                # 4. Enforce admin approval before granting sign-in access
+                denied_resp = _approval_denied_response(user, action="Sign-in")
+                if denied_resp is not None:
+                    return denied_resp
+
                 # Reset failed login count on successful login
                 user.failed_login_attempts = 0
                 user.locked_until = None
@@ -300,8 +431,8 @@ def mobile_dashboard(request: HttpRequest) -> JsonResponse:
     if not name:
         return JsonResponse({"error": "name parameter is required"}, status=400)
     
-    # Resolve user
-    user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name)).first()
+    # Resolve active user
+    user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name), is_deleted=False).first()
     user_name = user.name if user else name
     
     today = timezone.localdate()
@@ -433,6 +564,12 @@ def mobile_checkin(request: HttpRequest) -> JsonResponse:
                 "success": False,
                 "error": "The system is currently in Maintenance Mode. Attendance check-in is temporarily paused."
             }, status=403)
+
+        user_obj = RegisteredUser.objects.filter(name__iexact=name, is_deleted=False).first()
+        if user_obj:
+            denied_resp = _approval_denied_response(user_obj, action="Attendance")
+            if denied_resp is not None:
+                return denied_resp
             
         today = timezone.localdate()
         now = timezone.localtime(timezone.now()).time()
@@ -482,6 +619,12 @@ def mobile_checkout(request: HttpRequest) -> JsonResponse:
                 "success": False,
                 "error": "The system is currently in Maintenance Mode. Attendance check-out is temporarily paused."
             }, status=403)
+
+        user_obj = RegisteredUser.objects.filter(name__iexact=name, is_deleted=False).first()
+        if user_obj:
+            denied_resp = _approval_denied_response(user_obj, action="Attendance")
+            if denied_resp is not None:
+                return denied_resp
             
         today = timezone.localdate()
         now = timezone.localtime(timezone.now()).time()
@@ -514,8 +657,8 @@ def mobile_analytics(request: HttpRequest) -> JsonResponse:
     if not name:
         return JsonResponse({"error": "name parameter is required"}, status=400)
     
-    # Resolve user by name or email
-    user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name)).first()
+    # Resolve active user by name or email
+    user = RegisteredUser.objects.filter(Q(name__iexact=name) | Q(email__iexact=name), is_deleted=False).first()
     user_name = user.name if user else name
     
     month_param = request.GET.get("month", "").strip() # e.g. "2026-05" or "May 2026" or "all"
@@ -725,11 +868,19 @@ def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
     else:
         target_date = timezone.localdate()
     
-    # Total students
-    total_students = RegisteredUser.objects.filter(is_deleted=False).count()
+    # Total approved students
+    approved_users = RegisteredUser.objects.filter(
+        is_deleted=False,
+        approval_status=RegisteredUser.APPROVAL_APPROVED,
+    )
+    total_students = approved_users.count()
     
-    # New students registered on target date
-    new_today = RegisteredUser.objects.filter(is_deleted=False, created_at__date=target_date).count()
+    # New approved students registered on target date
+    new_today = approved_users.filter(created_at__date=target_date).count()
+    pending_approvals = RegisteredUser.objects.filter(
+        is_deleted=False,
+        approval_status=RegisteredUser.APPROVAL_PENDING,
+    ).count()
 
     # Geofence site name
     from .models import GeofenceSetting, SystemSetting
@@ -818,6 +969,7 @@ def mobile_admin_dashboard(request: HttpRequest) -> JsonResponse:
         "success": True,
         "total_students": total_students,
         "new_today": new_today,
+        "pending_approvals": pending_approvals,
         "campus_name": campus_name,
         "peak_activity": peak_activity,
         "avg_session": avg_session,
@@ -885,23 +1037,49 @@ def mobile_admin_geofence_update(request: HttpRequest) -> JsonResponse:
 def mobile_admin_students(request: HttpRequest) -> JsonResponse:
     if request.method == "GET":
         try:
-            users = RegisteredUser.objects.filter(is_deleted=False)
+            approval_rank = {
+                RegisteredUser.APPROVAL_PENDING: 0,
+                RegisteredUser.APPROVAL_APPROVED: 1,
+                RegisteredUser.APPROVAL_REJECTED: 2,
+            }
+            users = sorted(
+                RegisteredUser.objects.filter(is_deleted=False),
+                key=lambda u: (approval_rank.get(u.approval_status, 1), (u.name or "").lower()),
+            )
             today = timezone.localdate()
+            records_by_name = {
+                rec.name: rec for rec in AttendanceRecord.objects.filter(date=today)
+            }
+            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+            pending_count = 0
+            rejected_count = 0
+            approved_count = 0
+            checked_in_count = 0
+            on_leave_count = 0
             
             student_list = []
             for user in users:
-                # Check status
-                record = AttendanceRecord.objects.filter(name=user.name, date=today).first()
-                if record:
-                    if record.check_out_time:
-                        status = "Checked-out"
-                    else:
-                        status = "Checked-in"
+                if user.approval_status == RegisteredUser.APPROVAL_PENDING:
+                    status = "Pending Approval"
+                    pending_count += 1
+                elif user.approval_status == RegisteredUser.APPROVAL_REJECTED:
+                    status = "Rejected"
+                    rejected_count += 1
                 else:
-                    status = "On Leave" # Or missing
+                    approved_count += 1
+                    record = records_by_name.get(user.name)
+                    if record:
+                        if record.check_out_time:
+                            status = "Checked-out"
+                        else:
+                            status = "Checked-in"
+                            checked_in_count += 1
+                    else:
+                        status = "On Leave"
+                        on_leave_count += 1
                 
                 # Check biometrics - count images in registered_faces or media
-                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                 user_media_dir = os.path.join(base_dir, "media", user.name)
                 user_reg_dir = os.path.join(base_dir, "registered_faces", user.name)
                 has_faces = False
@@ -920,6 +1098,7 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
                     "dob": user.dob_display,
                     "gender": user.gender,
                     "account_role": user.account_role,
+                    "approval_status": user.approval_status,
                     "status": status,
                     "bio_status": bio_status,
                     "avatar": f"/api/mobile/user/avatar/?name={urllib.parse.quote(user.name)}",
@@ -928,9 +1107,12 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
                 
             return JsonResponse({
                 "success": True,
-                "total_active": users.count(),
-                "checked_in_count": AttendanceRecord.objects.filter(date=today, check_out_time__isnull=True).count(),
-                "on_leave_count": users.count() - AttendanceRecord.objects.filter(date=today).count(),
+                "total_active": approved_count,
+                "approved_count": approved_count,
+                "pending_count": pending_count,
+                "rejected_count": rejected_count,
+                "checked_in_count": checked_in_count,
+                "on_leave_count": on_leave_count,
                 "students": student_list
             })
         except Exception as e:
@@ -944,62 +1126,19 @@ def mobile_admin_students(request: HttpRequest) -> JsonResponse:
             email = (data.get("email") or "").strip()
             password = (data.get("password") or "").strip()
             images = data.get("images", [])
-            
-            if not name or not password or not email:
-                return JsonResponse({"success": False, "error": "Name, email, and password are required"})
-                
-            if RegisteredUser.objects.filter(name__iexact=name).exists():
-                return JsonResponse({"success": False, "error": "User with this name already exists"})
-                
-            if RegisteredUser.objects.filter(email__iexact=email).exists():
-                return JsonResponse({"success": False, "error": "User with this email already exists"})
-                
-            user = RegisteredUser.objects.create(
+
+            user, error_response = _register_user_with_faces(
                 name=name,
                 email=email,
                 password=password,
+                images=images,
                 account_role=data.get("role", ""),
                 dob_display=data.get("dob", ""),
+                require_images=False,
             )
-            
-            if images:
-                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                reg_dir = os.path.join(base_dir, "registered_faces", name)
-                media_dir = os.path.join(base_dir, "media", name)
-                os.makedirs(reg_dir, exist_ok=True)
-                os.makedirs(media_dir, exist_ok=True)
-                
-                for i, b64_img in enumerate(images):
-                    if not b64_img: continue
-                    try:
-                        if "," in b64_img:
-                            b64_img = b64_img.split(",")[1]
-                        img_data = base64.b64decode(b64_img)
-                        img = Image.open(io.BytesIO(img_data))
-                        img = ImageOps.exif_transpose(img).convert("RGB")
-                        
-                        filename = f"front_{i+1}.jpg"
-                        img.save(os.path.join(reg_dir, filename), "JPEG", quality=95)
-                        img.save(os.path.join(media_dir, filename), "JPEG", quality=95)
-                    except Exception as e:
-                        print(f"Error saving image {i}: {e}")
+            if error_response is not None:
+                return error_response
 
-                # Invalidate face embeddings cache
-                cache_path = os.path.join(base_dir, "media", "_embeddings_cache.pt")
-                if os.path.exists(cache_path):
-                    try:
-                        os.remove(cache_path)
-                    except Exception:
-                        pass
-
-                # Reload singleton face recognition model
-                try:
-                    from .face_system import get_system
-                    system = get_system()
-                    system.load_database()
-                except Exception as reload_err:
-                    print(f"[ADMIN ENROLL] Database reload warning: {reload_err}")
-                        
             return JsonResponse({"success": True, "message": "Student created successfully", "user_id": user.id})
         except Exception as e:
             return JsonResponse({"success": False, "error": str(e)}, status=400)
@@ -1019,6 +1158,49 @@ def mobile_admin_student_delete(request: HttpRequest, user_id: int) -> JsonRespo
         return JsonResponse({"success": False, "error": "User not found"}, status=404)
     except Exception as e:
         return JsonResponse({"success": False, "error": str(e)}, status=400)
+
+
+def _update_student_approval(request: HttpRequest, user_id: int, new_status: str) -> JsonResponse:
+    if request.method != "POST":
+        return JsonResponse({"error": "POST method required"}, status=405)
+    try:
+        user = RegisteredUser.objects.get(id=user_id)
+        user.approval_status = new_status
+        user.is_deleted = False
+        if new_status == RegisteredUser.APPROVAL_APPROVED:
+            user.failed_login_attempts = 0
+            user.locked_until = None
+        user.save()
+        try:
+            from . import face_system
+            if face_system._system is not None:
+                face_system.get_system().load_database()
+        except Exception as reload_err:
+            print(f"[APPROVAL RELOAD] Warning: {reload_err}")
+        message = (
+            f"{user.name} has been approved and can now sign in."
+            if new_status == RegisteredUser.APPROVAL_APPROVED
+            else f"{user.name}'s registration request has been rejected."
+        )
+        return JsonResponse({
+            "success": True,
+            "approval_status": user.approval_status,
+            "message": message,
+        })
+    except RegisteredUser.DoesNotExist:
+        return JsonResponse({"success": False, "error": "User not found"}, status=404)
+    except Exception as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=400)
+
+
+@csrf_exempt
+def mobile_admin_student_approve(request: HttpRequest, user_id: int) -> JsonResponse:
+    return _update_student_approval(request, user_id, RegisteredUser.APPROVAL_APPROVED)
+
+
+@csrf_exempt
+def mobile_admin_student_reject(request: HttpRequest, user_id: int) -> JsonResponse:
+    return _update_student_approval(request, user_id, RegisteredUser.APPROVAL_REJECTED)
 
 @csrf_exempt
 def mobile_admin_student_update(request: HttpRequest, user_id: int) -> JsonResponse:
@@ -1104,38 +1286,23 @@ def mobile_admin_students_import(request: HttpRequest) -> JsonResponse:
             if not name or not email or not password:
                 errors.append(f'Missing data for {name or email or "unknown"}')
                 continue
-                
-            if RegisteredUser.objects.filter(name__iexact=name).exists():
-                errors.append(f'User {name} already exists')
-                continue
-                
-            if RegisteredUser.objects.filter(email__iexact=email).exists():
-                errors.append(f'Email {email} already in use')
-                continue
-                
-            user = RegisteredUser.objects.create(
+
+            _, err_resp = _register_user_with_faces(
                 name=name,
                 email=email,
                 password=password,
-                account_role='employee'
+                images=images,
+                account_role='employee',
+                require_images=False,
+                approval_status=RegisteredUser.APPROVAL_APPROVED,
             )
-            
-            if images:
-                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                student_dir = os.path.join(base_dir, 'registered_faces', name)
-                os.makedirs(student_dir, exist_ok=True)
-                
-                for i, b64_img in enumerate(images):
-                    if not b64_img: continue
-                    try:
-                        import base64
-                        if ',' in b64_img:
-                            b64_img = b64_img.split(',')[1]
-                        img_data = base64.b64decode(b64_img)
-                        with open(os.path.join(student_dir, f'front_{i+1}.jpg'), 'wb') as f:
-                            f.write(img_data)
-                    except Exception as e:
-                        print(f'Error saving image {i} for {name}: {e}')
+            if err_resp is not None:
+                try:
+                    err_body = json.loads(err_resp.content.decode('utf-8'))
+                    errors.append(err_body.get('error') or f'Failed to import {name}')
+                except Exception:
+                    errors.append(f'Failed to import {name}')
+                continue
             
             imported_count += 1
             
@@ -1159,7 +1326,7 @@ def mobile_settings_get(request: HttpRequest) -> JsonResponse:
         if not user:
             user = RegisteredUser.objects.filter(is_deleted=False).first()
             
-        email = user.email if (user and user.email) else "amartyakalita2004@gmail.com"
+        email = user.email if (user and user.email) else ""
         
         system_setting = SystemSetting.objects.first()
         if not system_setting:
@@ -1241,7 +1408,7 @@ def mobile_settings_get(request: HttpRequest) -> JsonResponse:
             "sounds": sound_list,
             "email": email,
             "theme": user.theme if user else "light",
-            "full_name": user.name if user else "Amartya",
+            "full_name": user.name if user else user_name,
         })
     except Exception as e:
         return JsonResponse({"success": False, "error": str(e)}, status=500)

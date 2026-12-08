@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'main.dart'; // For ApiConfig
@@ -213,8 +212,8 @@ class _AdminAddStudentScreenState extends State<AdminAddStudentScreen> {
     setState(() { _isSubmitting = true; });
     
     try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.adminStudentsUrl), // Same endpoint handles POST to add student
+      final response = await ApiConfig.post(
+        ApiConfig.adminStudentsUrl, // Same endpoint handles POST to add student
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
           'name': _nameController.text.trim(),
@@ -222,17 +221,21 @@ class _AdminAddStudentScreenState extends State<AdminAddStudentScreen> {
           'password': _passwordController.text.trim(),
           'images': _capturedImages.where((img) => img != null).toList(),
         }),
-      ).timeout(const Duration(seconds: 15));
-      
-      final data = json.decode(response.body);
-      
+        timeout: const Duration(seconds: 45),
+      );
+
+      Map<String, dynamic> data = {};
+      try {
+        data = json.decode(response.body) as Map<String, dynamic>;
+      } catch (_) {}
+
       if (!mounted) return;
-      
+
       if (response.statusCode == 200 && data['success'] == true) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Student added successfully'), backgroundColor: Colors.green));
         Navigator.pop(context); // Go back to directory
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(data['error'] ?? 'Unknown error'), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(data['error'] ?? 'Server error (${response.statusCode})'), backgroundColor: Colors.red));
       }
     } catch (e) {
       if (!mounted) return;

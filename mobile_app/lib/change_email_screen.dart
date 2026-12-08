@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'main.dart' show ApiConfig;
 
@@ -156,18 +155,16 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
     });
 
     try {
-      final url = Uri.parse(ApiConfig.mobileEmailRequestChangeUrl);
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode({
-              'name': widget.userName,
-              'current_email': currentEmail,
-              'new_email': newEmail,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiConfig.post(
+        ApiConfig.mobileEmailRequestChangeUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'name': widget.userName,
+          'current_email': currentEmail,
+          'new_email': newEmail,
+        }),
+        timeout: const Duration(seconds: 10),
+      );
 
       final data = json.decode(response.body);
 
@@ -217,18 +214,16 @@ class _ChangeEmailScreenState extends State<ChangeEmailScreen> {
     });
 
     try {
-      final url = Uri.parse(ApiConfig.mobileEmailVerifyChangeUrl);
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode({
-              'name': widget.userName,
-              'new_email': _targetNewEmail,
-              'code': code,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiConfig.post(
+        ApiConfig.mobileEmailVerifyChangeUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'name': widget.userName,
+          'new_email': _targetNewEmail,
+          'code': code,
+        }),
+        timeout: const Duration(seconds: 10),
+      );
 
       final data = json.decode(response.body);
 

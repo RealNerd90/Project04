@@ -406,9 +406,25 @@
         if (!scanStatus) return;
         scanStatus.textContent = text;
 
-        if (type === "success") scanStatus.style.color = "#16a34a";
-        else if (type === "error") scanStatus.style.color = "#dc2626";
-        else scanStatus.style.color = "#0b69ff";
+        if (type === "success") {
+            scanStatus.style.color = "#16a34a";
+            scanStatus.style.background = "";
+            scanStatus.style.border = "";
+            scanStatus.style.padding = "";
+            scanStatus.style.borderRadius = "";
+        } else if (type === "error") {
+            scanStatus.style.color = "#b91c1c";
+            scanStatus.style.background = "#fef2f2";
+            scanStatus.style.border = "1.5px solid #ef4444";
+            scanStatus.style.padding = "10px 14px";
+            scanStatus.style.borderRadius = "10px";
+        } else {
+            scanStatus.style.color = "#0b69ff";
+            scanStatus.style.background = "";
+            scanStatus.style.border = "";
+            scanStatus.style.padding = "";
+            scanStatus.style.borderRadius = "";
+        }
     }
 
     /* ---------------- CAPTURE & SEND ---------------- */
@@ -484,7 +500,10 @@
                     window.location.href = `{% url "signin-success" %}?${params.toString()}`;
                 }, 450);
             } else {
-                setStatus(result.message || "Face not recognized", "error");
+                if (result.approval_status === 'pending' || result.approval_status === 'rejected') {
+                    stopScanLoop();
+                }
+                setStatus(result.message || result.error || "Face not recognized", "error");
             }
 
         } catch (err) {

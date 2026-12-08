@@ -28,8 +28,8 @@
                 <i class="ph-fill ph-check"></i>
             </div>
 
-            <h1 class="reg-success-title">Welcome Aboard!</h1>
-            <p class="reg-success-subtitle">Your account has been successfully created and your profile is now active. You can now access all features of the management system.</p>
+            <h1 class="reg-success-title">Registration Request Sent</h1>
+            <p class="reg-success-subtitle">Your registration has been submitted to an administrator for review. Sign-in is currently disabled and will be activated as soon as your request is approved.</p>
 
             <div class="reg-info-box">
                 <div class="reg-info-row">
@@ -38,13 +38,13 @@
                 </div>
                 <div class="reg-info-divider"></div>
                 <div class="reg-info-row">
-                    <span class="reg-info-label">EMPLOYEE ID</span>
-                    <span class="reg-info-value">{{ user_id }}</span>
+                    <span class="reg-info-label">STATUS</span>
+                    <span class="reg-info-value" style="color: #b45309;">Pending Admin Approval</span>
                 </div>
             </div>
 
-            <a href="{% url 'signin' %}" class="btn btn-primary btn-reg-success">
-                Go to Sign In <i class="ph-bold ph-arrow-right"></i>
+            <a href="{% url 'welcome' %}" class="btn btn-primary btn-reg-success">
+                Back to Welcome <i class="ph-bold ph-arrow-right"></i>
             </a>
 
             <div class="reg-footer-note">

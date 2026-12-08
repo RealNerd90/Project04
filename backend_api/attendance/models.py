@@ -5,6 +5,15 @@ from django.contrib.auth.hashers import check_password, make_password
 class RegisteredUser(models.Model):
     """Basic registry of people known to the face-recognition system."""
 
+    APPROVAL_PENDING = "pending"
+    APPROVAL_APPROVED = "approved"
+    APPROVAL_REJECTED = "rejected"
+    APPROVAL_CHOICES = [
+        (APPROVAL_PENDING, "Pending"),
+        (APPROVAL_APPROVED, "Approved"),
+        (APPROVAL_REJECTED, "Rejected"),
+    ]
+
     name = models.CharField(max_length=255, unique=True)
     email = models.EmailField(blank=True, default="")
     password = models.CharField(max_length=128, blank=True, default="")
@@ -12,6 +21,11 @@ class RegisteredUser(models.Model):
     dob_display = models.CharField(max_length=64, blank=True, default="")
     gender = models.CharField(max_length=16, blank=True, default="")
     account_role = models.CharField(max_length=16, blank=True, default="")
+    approval_status = models.CharField(
+        max_length=16,
+        choices=APPROVAL_CHOICES,
+        default=APPROVAL_APPROVED,
+    )
     attendance_alert = models.BooleanField(default=True)
     selected_sound = models.CharField(max_length=255, default="Sound 1 (Standard Chime)")
     theme = models.CharField(max_length=32, default="light")
@@ -21,6 +35,24 @@ class RegisteredUser(models.Model):
     locked_until = models.DateTimeField(null=True, blank=True)
     is_deleted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def is_approved(self) -> bool:
+        return self.approval_status == self.APPROVAL_APPROVED
+
+    def get_access_denial_reason(self, action: str = "Sign-in") -> tuple[str | None, str | None]:
+        """Return (approval_status, error_message) when pending or rejected."""
+        if self.approval_status == self.APPROVAL_PENDING:
+            return (
+                self.APPROVAL_PENDING,
+                f"{action} is currently disabled until your registration is reviewed and approved by an administrator.",
+            )
+        if self.approval_status == self.APPROVAL_REJECTED:
+            return (
+                self.APPROVAL_REJECTED,
+                "Your registration request was declined by an administrator. Please contact your administrator or submit a new registration.",
+            )
+        return None, None
 
     class Meta:
         ordering = ["name"]

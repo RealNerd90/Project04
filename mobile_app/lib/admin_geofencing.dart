@@ -83,9 +83,10 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
       _errorMessage = '';
     });
     try {
-      final response = await http
-          .get(Uri.parse(ApiConfig.adminGeofenceGetUrl))
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiConfig.get(
+        ApiConfig.adminGeofenceGetUrl,
+        timeout: const Duration(seconds: 10),
+      );
           
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -142,8 +143,8 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
       _errorMessage = '';
     });
     try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.adminGeofenceUpdateUrl),
+      final response = await ApiConfig.post(
+        ApiConfig.adminGeofenceUpdateUrl,
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
           'name': _siteName,
@@ -153,7 +154,8 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
           'verification_method': _verificationMethod,
           'block_mock_locations': _blockMockLocations,
         }),
-      ).timeout(const Duration(seconds: 10));
+        timeout: const Duration(seconds: 10),
+      );
           
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -576,59 +578,63 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
               },
             ),
             const SizedBox(width: 4),
-            PopupMenuButton<String>(
-              tooltip: 'Admin Account Menu',
-              offset: const Offset(0, 48),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              onSelected: (val) {
-                if (val == 'settings') {
-                  Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
-                } else if (val == 'logout') {
-                  _showLogoutDialog();
-                }
-              },
-              itemBuilder: (context) => [
-                const PopupMenuItem(
-                  enabled: false,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
-                      Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                      SizedBox(height: 6),
-                      Divider(height: 1),
-                    ],
+            buildNoSplashTapWrapper(
+              context,
+              child: PopupMenuButton<String>(
+                tooltip: 'Admin Account Menu',
+                offset: const Offset(0, 48),
+                borderRadius: BorderRadius.circular(18),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                onSelected: (val) {
+                  if (val == 'settings') {
+                    Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
+                  } else if (val == 'logout') {
+                    _showLogoutDialog();
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    enabled: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                        Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                        SizedBox(height: 6),
+                        Divider(height: 1),
+                      ],
+                    ),
                   ),
-                ),
-                const PopupMenuItem(
-                  value: 'settings',
-                  child: Row(
-                    children: [
-                      Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
-                      SizedBox(width: 10),
-                      Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                    ],
+                  const PopupMenuItem(
+                    value: 'settings',
+                    child: Row(
+                      children: [
+                        Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
+                        SizedBox(width: 10),
+                        Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                      ],
+                    ),
                   ),
-                ),
-                const PopupMenuItem(
-                  value: 'logout',
-                  child: Row(
-                    children: [
-                      Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
-                      SizedBox(width: 10),
-                      Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
-                    ],
+                  const PopupMenuItem(
+                    value: 'logout',
+                    child: Row(
+                      children: [
+                        Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                        SizedBox(width: 10),
+                        Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                      ],
+                    ),
                   ),
+                ],
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF3B82F6),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
                 ),
-              ],
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: const BoxDecoration(
-                  color: Color(0xFF3B82F6),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
               ),
             ),
           ],
@@ -764,7 +770,7 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
 
   Widget _buildInteractiveMap() {
     return Container(
-      height: 250,
+      height: 264,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFE2E8F0)),
@@ -831,80 +837,15 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
                 ),
               ],
             ),
-            Positioned(
-              top: 16,
-              left: 16,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.circle, color: Color(0xFF10B981), size: 10),
-                    const SizedBox(width: 8),
-                    Text(_siteName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11)),
-                  ],
-                ),
-              ),
-            ),
-            Positioned(
-              top: 16,
-              right: 16,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        _mapType = _mapType == 'm' ? 'y' : 'm';
-                      });
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _mapType == 'm' ? Icons.satellite_alt : Icons.map_outlined,
-                            size: 13,
-                            color: const Color(0xFF3B82F6),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _mapType == 'm' ? 'Satellite' : 'Roadmap',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 10,
-                              color: Color(0xFF1E293B),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF334155).withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text('${_radius.toInt()}M RADIUS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 10, letterSpacing: 0.5)),
-                  ),
-                ],
-              ),
+            GeofenceMapTopOverlay(
+              siteName: _siteName,
+              radiusMeters: _radius.toInt(),
+              mapType: _mapType,
+              onToggleMapType: () {
+                setState(() {
+                  _mapType = _mapType == 'm' ? 'y' : 'm';
+                });
+              },
             ),
             Positioned(
               bottom: 16,
@@ -1332,6 +1273,132 @@ class _AdminGeofencingScreenState extends State<AdminGeofencingScreen> {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Top map overlay row that keeps the site label, radius badge, and Satellite toggle well separated.
+class GeofenceMapTopOverlay extends StatelessWidget {
+  final String siteName;
+  final int radiusMeters;
+  final String mapType;
+  final VoidCallback onToggleMapType;
+
+  const GeofenceMapTopOverlay({
+    super.key,
+    required this.siteName,
+    required this.radiusMeters,
+    required this.mapType,
+    required this.onToggleMapType,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 12,
+      left: 12,
+      right: 12,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(
+            child: Container(
+              key: const Key('geofence_site_pill'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.1),
+                    blurRadius: 4,
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.circle, color: Color(0xFF10B981), size: 10),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      siteName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                key: const Key('geofence_radius_pill'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF334155).withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${radiusMeters}M RADIUS',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 10,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              GestureDetector(
+                onTap: onToggleMapType,
+                child: Container(
+                  key: const Key('geofence_map_type_pill'),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.1),
+                        blurRadius: 4,
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        mapType == 'm' ? Icons.satellite_alt : Icons.map_outlined,
+                        size: 13,
+                        color: const Color(0xFF3B82F6),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        mapType == 'm' ? 'Satellite' : 'Roadmap',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 10,
+                          color: Color(0xFF1E293B),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

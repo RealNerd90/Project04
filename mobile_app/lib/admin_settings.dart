@@ -130,7 +130,10 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
   Future<void> _fetchSettings() async {
     setState(() => _isLoading = true);
     try {
-      final res = await http.get(Uri.parse(ApiConfig.adminSettingsUrl)).timeout(const Duration(seconds: 10));
+      final res = await ApiConfig.get(
+        ApiConfig.adminSettingsUrl,
+        timeout: const Duration(seconds: 10),
+      );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data['success'] == true) {
@@ -180,11 +183,12 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
         'is_muted': _isMuted,
       };
 
-      final res = await http.post(
-        Uri.parse(ApiConfig.adminSettingsUpdateUrl),
+      final res = await ApiConfig.post(
+        ApiConfig.adminSettingsUpdateUrl,
         headers: {'Content-Type': 'application/json'},
         body: json.encode(payload),
-      ).timeout(const Duration(seconds: 10));
+        timeout: const Duration(seconds: 10),
+      );
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -240,7 +244,10 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
 
     setState(() => _isSaving = true);
     try {
-      final res = await http.post(Uri.parse(ApiConfig.adminSettingsResetUrl)).timeout(const Duration(seconds: 10));
+      final res = await ApiConfig.post(
+        ApiConfig.adminSettingsResetUrl,
+        timeout: const Duration(seconds: 10),
+      );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data['success'] == true) {
@@ -285,10 +292,12 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
 
       setState(() => _isUploadingSound = true);
 
-      final req = http.MultipartRequest('POST', Uri.parse(ApiConfig.adminSoundUploadUrl));
-      req.files.add(await http.MultipartFile.fromPath('sound_upload', f.path));
-
-      final streamedRes = await req.send().timeout(const Duration(seconds: 20));
+      final streamedRes = await ApiConfig.sendMultipartFile(
+        urlOrPath: ApiConfig.adminSoundUploadUrl,
+        fieldName: 'sound_upload',
+        filePath: f.path,
+        timeout: const Duration(seconds: 20),
+      );
       final res = await http.Response.fromStream(streamedRes);
 
       if (res.statusCode == 200) {
@@ -349,7 +358,10 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
     }
 
     try {
-      final res = await http.post(Uri.parse(ApiConfig.adminSoundDeleteUrl(soundId))).timeout(const Duration(seconds: 10));
+      final res = await ApiConfig.post(
+        ApiConfig.adminSoundDeleteUrl(soundId),
+        timeout: const Duration(seconds: 10),
+      );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data['success'] == true) {
@@ -513,15 +525,16 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                         });
 
                         try {
-                          final res = await http.post(
-                            Uri.parse(ApiConfig.adminSettingsChangePasswordUrl),
+                          final res = await ApiConfig.post(
+                            ApiConfig.adminSettingsChangePasswordUrl,
                             headers: {'Content-Type': 'application/json'},
                             body: json.encode({
                               'current_password': current,
                               'new_password': newPw,
                               'confirm_password': confirm,
                             }),
-                          ).timeout(const Duration(seconds: 10));
+                            timeout: const Duration(seconds: 10),
+                          );
 
                           final resData = json.decode(res.body);
                           if (res.statusCode == 200 && resData['success'] == true) {
@@ -719,8 +732,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
           ),
           onPressed: () {
             setState(() => _isMuted = !_isMuted);
-            http.post(
-              Uri.parse(ApiConfig.adminSettingsUpdateUrl),
+            ApiConfig.post(
+              ApiConfig.adminSettingsUpdateUrl,
               headers: {'Content-Type': 'application/json'},
               body: json.encode({'is_muted': _isMuted}),
             ).catchError((_) => http.Response('', 500));
@@ -740,46 +753,50 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
         ),
         const SizedBox(width: 4),
         // Profile dropdown menu
-        PopupMenuButton<String>(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          offset: const Offset(0, 42),
-          onSelected: (value) {
-            if (value == 'logout') {
-              _showLogoutDialog();
-            }
-          },
-          itemBuilder: (context) => [
-            PopupMenuItem(
-              enabled: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_adminEmailController.text.trim(), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
-                  const Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                  const SizedBox(height: 6),
-                  const Divider(height: 1),
-                ],
+        buildNoSplashTapWrapper(
+          context,
+          child: PopupMenuButton<String>(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            offset: const Offset(0, 42),
+            borderRadius: BorderRadius.circular(18),
+            onSelected: (value) {
+              if (value == 'logout') {
+                _showLogoutDialog();
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                enabled: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_adminEmailController.text.trim(), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                    const Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                    const SizedBox(height: 6),
+                    const Divider(height: 1),
+                  ],
+                ),
               ),
-            ),
-            const PopupMenuItem(
-              value: 'logout',
-              child: Row(
-                children: [
-                  Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
-                  SizedBox(width: 10),
-                  Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
-                ],
+              const PopupMenuItem(
+                value: 'logout',
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                    SizedBox(width: 10),
+                    Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
               ),
+            ],
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: const BoxDecoration(
+                color: Color(0xFF0084FF),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.person, color: Colors.white, size: 20),
             ),
-          ],
-          child: Container(
-            width: 36,
-            height: 36,
-            decoration: const BoxDecoration(
-              color: Color(0xFF0084FF),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.person, color: Colors.white, size: 20),
           ),
         ),
       ],

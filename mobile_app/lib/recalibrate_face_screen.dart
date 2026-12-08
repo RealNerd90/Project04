@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:http/http.dart' as http;
 import 'main.dart'; // For ApiConfig
 
 class RecalibrateFaceScreen extends StatefulWidget {
@@ -201,16 +200,15 @@ class _RecalibrateFaceScreenState extends State<RecalibrateFaceScreen>
     setState(() => _isSubmitting = true);
 
     try {
-      final response = await http
-          .post(
-            Uri.parse(ApiConfig.mobileRecalibrateFaceUrl),
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode({
-              'name': widget.userName,
-              'angles': _capturedAnglesBase64,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
+      final response = await ApiConfig.post(
+        ApiConfig.mobileRecalibrateFaceUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'name': widget.userName,
+          'angles': _capturedAnglesBase64,
+        }),
+        timeout: const Duration(seconds: 45),
+      );
 
       if (!mounted) return;
 

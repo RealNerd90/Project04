@@ -10,6 +10,8 @@ urlpatterns = [
     path("admin-dashboard/users/", views.admin_user_management, name="admin-user-management"),
     path("admin-dashboard/users/<int:user_id>/delete/", views.admin_delete_user, name="admin-delete-user"),
     path("admin-dashboard/users/<int:user_id>/restore/", views.admin_restore_user, name="admin-restore-user"),
+    path("admin-dashboard/users/<int:user_id>/approve/", views.admin_approve_user, name="admin-approve-user"),
+    path("admin-dashboard/users/<int:user_id>/reject/", views.admin_reject_user, name="admin-reject-user"),
     path("admin-dashboard/enroll/", views.admin_enroll_user, name="admin-enroll-user"),
     path("admin-dashboard/settings/", views.admin_system_settings, name="admin-system-settings"),
     path("admin-dashboard/settings/password/", views.admin_change_password, name="admin-change-password"),
@@ -36,6 +38,7 @@ urlpatterns = [
     path("api/calendar/", views.api_calendar_data, name="api-calendar-data"),
     
     # Mobile API Endpoints
+    path("api/mobile/health/", mobile_api.mobile_health, name="mobile-health"),
     path("api/mobile/login/", mobile_api.mobile_login, name="mobile-login"),
     path("api/mobile/register/", mobile_api.mobile_register, name="mobile-register"),
     path("api/mobile/profile/", mobile_api.mobile_profile, name="mobile-profile"),
@@ -47,6 +50,8 @@ urlpatterns = [
     path("api/mobile/admin/students/import/", mobile_api.mobile_admin_students_import, name="mobile-admin-students-import"),
     path("api/mobile/admin/students/<int:user_id>/delete/", mobile_api.mobile_admin_student_delete, name="mobile-admin-student-delete"),
     path("api/mobile/admin/students/<int:user_id>/update/", mobile_api.mobile_admin_student_update, name="mobile-admin-student-update"),
+    path("api/mobile/admin/students/<int:user_id>/approve/", mobile_api.mobile_admin_student_approve, name="mobile-admin-student-approve"),
+    path("api/mobile/admin/students/<int:user_id>/reject/", mobile_api.mobile_admin_student_reject, name="mobile-admin-student-reject"),
     path("api/mobile/analytics/", mobile_api.mobile_analytics, name="mobile-analytics"),
     path("api/mobile/checkin/", mobile_api.mobile_checkin, name="mobile-checkin"),
     path("api/mobile/checkout/", mobile_api.mobile_checkout, name="mobile-checkout"),

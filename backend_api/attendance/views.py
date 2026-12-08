@@ -430,24 +430,39 @@ def admin_user_management(request: HttpRequest) -> HttpResponse:
     # Counts
     all_users_qs = RegisteredUser.objects.filter(is_deleted=False)
     total_count = all_users_qs.count()
+    pending_count = all_users_qs.filter(approval_status=RegisteredUser.APPROVAL_PENDING).count()
+    rejected_count = all_users_qs.filter(approval_status=RegisteredUser.APPROVAL_REJECTED).count()
+    approved_users_qs = all_users_qs.filter(approval_status=RegisteredUser.APPROVAL_APPROVED)
     
-    # Active (Online) = checked in today and haven't checked out yet
+    # Active (Online) = approved & checked in today and haven't checked out yet
     today = timezone.localdate()
     active_now_names = AttendanceRecord.objects.filter(
         date=today, 
         check_out_time__isnull=True
     ).values_list("name", flat=True).distinct()
     
-    active_count = all_users_qs.filter(name__in=active_now_names).count()
+    active_count = approved_users_qs.filter(name__in=active_now_names).count()
     deleted_count = RegisteredUser.objects.filter(is_deleted=True).count()
 
     # Filtering based on tab
-    if tab == "active":
-        users_list = all_users_qs.filter(name__in=active_now_names).order_by("name")
+    if tab == "pending":
+        users_list = all_users_qs.filter(approval_status=RegisteredUser.APPROVAL_PENDING).order_by("name")
+    elif tab == "rejected":
+        users_list = all_users_qs.filter(approval_status=RegisteredUser.APPROVAL_REJECTED).order_by("name")
+    elif tab == "active":
+        users_list = approved_users_qs.filter(name__in=active_now_names).order_by("name")
     elif tab == "deleted":
         users_list = RegisteredUser.objects.filter(is_deleted=True).order_by("name")
-    else: # all
-        users_list = all_users_qs.order_by("name")
+    else: # all - keep pending requests visible at the top
+        rank_map = {
+            RegisteredUser.APPROVAL_PENDING: 0,
+            RegisteredUser.APPROVAL_APPROVED: 1,
+            RegisteredUser.APPROVAL_REJECTED: 2,
+        }
+        users_list = sorted(
+            all_users_qs,
+            key=lambda item: (rank_map.get(item.approval_status, 1), (item.name or "").lower()),
+        )
         
     paginator = Paginator(users_list, 10) # Show 10 users per page
     page_number = request.GET.get("page", 1)
@@ -481,12 +496,16 @@ def admin_user_management(request: HttpRequest) -> HttpResponse:
             "role_label": role_label,
             "last_activity": last_activity,
             "is_online": u.name in active_now_names,
+            "approval_status": u.approval_status,
         })
 
     context = {
         "active_page": "user-management",
         "current_tab": tab,
         "total_count": f"{total_count:,}",
+        "pending_count": f"{pending_count:,}",
+        "pending_count_raw": pending_count,
+        "rejected_count": f"{rejected_count:,}",
         "active_count": f"{active_count:,}",
         "deleted_count": f"{deleted_count:,}",
         "page_obj": page_obj,
@@ -521,6 +540,41 @@ def admin_restore_user(request: HttpRequest, user_id: int) -> HttpResponse:
     return redirect(f"{reverse('admin-user-management')}?tab=all")
 
 
+def _admin_set_approval_view(request: HttpRequest, user_id: int, new_status: str) -> HttpResponse:
+    if not request.session.get("is_admin"):
+        return redirect("manual-login")
+
+    from .models import RegisteredUser
+    user = get_object_or_404(RegisteredUser, id=user_id)
+    user.approval_status = new_status
+    user.is_deleted = False
+    if new_status == RegisteredUser.APPROVAL_APPROVED:
+        user.failed_login_attempts = 0
+        user.locked_until = None
+    user.save()
+    try:
+        get_system().load_database()
+    except Exception:
+        pass
+    if new_status == RegisteredUser.APPROVAL_APPROVED:
+        messages.success(request, f"{user.name} has been approved and can now sign in.")
+        next_tab = request.GET.get("next_tab", "all")
+    else:
+        messages.warning(request, f"{user.name}'s registration request has been rejected.")
+        next_tab = request.GET.get("next_tab", "rejected")
+    return redirect(f"{reverse('admin-user-management')}?tab={next_tab}")
+
+
+def admin_approve_user(request: HttpRequest, user_id: int) -> HttpResponse:
+    """Approve a user's registration request."""
+    return _admin_set_approval_view(request, user_id, RegisteredUser.APPROVAL_APPROVED)
+
+
+def admin_reject_user(request: HttpRequest, user_id: int) -> HttpResponse:
+    """Reject a user's registration request."""
+    return _admin_set_approval_view(request, user_id, RegisteredUser.APPROVAL_REJECTED)
+
+
 def admin_enroll_user(request: HttpRequest) -> HttpResponse:
     """Admin view for manually registering new users with biometric data."""
     if not request.session.get("is_admin"):
@@ -546,6 +600,8 @@ def admin_enroll_user(request: HttpRequest) -> HttpResponse:
                 user.dob_display = ""
                 user.gender = ""
                 user.account_role = ""
+            user.approval_status = RegisteredUser.APPROVAL_APPROVED
+            user.is_deleted = False
             user.save()
         except Exception as exc:
             messages.error(request, f"Failed to save user info.")
@@ -1350,6 +1406,15 @@ def manual_login(request: HttpRequest) -> HttpResponse:
             )
 
         cache.delete(attempts_key)
+        denied_status, denial_msg = user.get_access_denial_reason("Sign-in")
+        if denial_msg:
+            return render(
+                request,
+                "manual_login.html",
+                {"error": denial_msg, "email": email, "approval_status": denied_status},
+                status=403,
+            )
+
         request.session["display_name"] = _normalize_display_name(user.name)
         request.session.pop("is_admin", None)
         return redirect("dashboard")
@@ -1501,10 +1566,22 @@ def signin_scan(request: HttpRequest) -> HttpResponse:
             # Persist name for dashboard greeting (no full auth yet).
             display_name = _normalize_display_name(result.get("name"))
             
-            # Prevent deleted users from signing in
-            user_obj = RegisteredUser.objects.filter(name=display_name).first()
+            # Prevent deleted or unapproved users from signing in
+            user_obj = RegisteredUser.objects.filter(name__iexact=display_name).order_by("is_deleted").first()
             if user_obj and user_obj.is_deleted:
-                return JsonResponse({"success": False, "message": "Account has been disabled."}, status=403)
+                return JsonResponse({"success": False, "error": "Account has been disabled.", "message": "Account has been disabled."}, status=403)
+            if user_obj:
+                denied_status, denial_msg = user_obj.get_access_denial_reason("Sign-in")
+                if denial_msg:
+                    return JsonResponse(
+                        {
+                            "success": False,
+                            "approval_status": denied_status,
+                            "error": denial_msg,
+                            "message": denial_msg,
+                        },
+                        status=403,
+                    )
 
             request.session["display_name"] = display_name
             request.session.pop("is_admin", None)
@@ -1592,6 +1669,22 @@ def attendance_checkin_scan(request: HttpRequest) -> JsonResponse:
         )
 
     name = _normalize_display_name(result.get("name"))
+    user_obj = RegisteredUser.objects.filter(name__iexact=name).order_by("is_deleted").first()
+    if user_obj and user_obj.is_deleted:
+        return JsonResponse({"success": False, "error": "Account has been disabled.", "message": "Account has been disabled."}, status=403)
+    if user_obj:
+        denied_status, denial_msg = user_obj.get_access_denial_reason("Attendance")
+        if denial_msg:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "approval_status": denied_status,
+                    "error": denial_msg,
+                    "message": denial_msg,
+                },
+                status=403,
+            )
+
     request.session["display_name"] = name
     request.session.pop("is_admin", None)
     now = timezone.localtime(timezone.now())
@@ -1716,6 +1809,22 @@ def attendance_checkout_scan(request: HttpRequest) -> JsonResponse:
         )
 
     name = _normalize_display_name(result.get("name"))
+    user_obj = RegisteredUser.objects.filter(name__iexact=name).order_by("is_deleted").first()
+    if user_obj and user_obj.is_deleted:
+        return JsonResponse({"success": False, "error": "Account has been disabled.", "message": "Account has been disabled."}, status=403)
+    if user_obj:
+        denied_status, denial_msg = user_obj.get_access_denial_reason("Attendance")
+        if denial_msg:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "approval_status": denied_status,
+                    "error": denial_msg,
+                    "message": denial_msg,
+                },
+                status=403,
+            )
+
     request.session["display_name"] = name
     request.session.pop("is_admin", None)
     now = timezone.localtime(timezone.now())
@@ -1843,6 +1952,10 @@ def register_face(request: HttpRequest) -> HttpResponse:
                 user.dob_display = ""
                 user.gender = ""
                 user.account_role = ""
+                user.approval_status = RegisteredUser.APPROVAL_PENDING
+            elif user.is_deleted or user.approval_status == RegisteredUser.APPROVAL_REJECTED:
+                user.is_deleted = False
+                user.approval_status = RegisteredUser.APPROVAL_PENDING
             if email:
                 user.email = email
             if password:
@@ -1850,7 +1963,7 @@ def register_face(request: HttpRequest) -> HttpResponse:
             user.save()
         except Exception:
             # Don't fail registration if DB write fails; face refs still saved.
-            pass
+            user = None
 
         # Reload after DOWN capture (end of the guided flow)
         if direction == "down":
@@ -1862,8 +1975,9 @@ def register_face(request: HttpRequest) -> HttpResponse:
         return JsonResponse(
             {
                 "success": True,
+                "approval_status": user.approval_status if user else RegisteredUser.APPROVAL_PENDING,
                 "message": f"Captured {direction}.",
-                "user_id": f"EMP-2024-{8800 + user.id}" if user.id else "EMP-2024-0000",
+                "user_id": f"EMP-2024-{8800 + user.id}" if user and user.id else "EMP-2024-0000",
             },
             status=200,
         )
@@ -1895,6 +2009,10 @@ def register_face(request: HttpRequest) -> HttpResponse:
                 user.dob_display = ""
                 user.gender = ""
                 user.account_role = ""
+                user.approval_status = RegisteredUser.APPROVAL_PENDING
+            elif user.is_deleted or user.approval_status == RegisteredUser.APPROVAL_REJECTED:
+                user.is_deleted = False
+                user.approval_status = RegisteredUser.APPROVAL_PENDING
             if email:
                 user.email = email
             if password:

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:http/http.dart' as http;
-import 'main.dart'; // For ApiConfig and LoginScreen (or whatever the login screen is called)
+import 'main.dart'; // For ApiConfig and ApiSettingsDialog
 
 class RegistrationScreen extends StatefulWidget {
   const RegistrationScreen({super.key});
@@ -16,6 +18,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   CameraController? _cameraController;
   bool _hasPermission = false;
   bool _isInitializing = true;
+  bool _isCapturing = false;
+  String? _submitError;
   
   // Registration data
   final TextEditingController _nameController = TextEditingController();
@@ -102,63 +106,206 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   }
 
   Future<void> _captureImage() async {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) return;
-    if (_nameController.text.trim().isEmpty || _emailController.text.trim().isEmpty || _passwordController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please fill all fields first.'), backgroundColor: Colors.red));
+    if (_isCapturing || _isSubmitting) return;
+    if (_captureCount >= _maxCaptures) {
+      await _submitRegistration();
       return;
     }
-    
+    if (_cameraController == null || !_cameraController!.value.isInitialized) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Camera is not ready. Please allow camera permission and try again.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    final name = _nameController.text.trim();
+    final email = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+    if (name.isEmpty || email.isEmpty || password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please fill all fields first.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    if (!email.contains('@') || !email.contains('.')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a valid email address.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    setState(() {
+      _isCapturing = true;
+      _submitError = null;
+    });
+
     try {
       final image = await _cameraController!.takePicture();
       final bytes = await image.readAsBytes();
       final base64Str = base64Encode(bytes);
-      
+
+      if (!mounted) return;
       setState(() {
         _capturedImagesBase64.add(base64Str);
         _captureCount++;
       });
-      
+
       if (_captureCount >= _maxCaptures) {
         _submitRegistration();
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Capture failed: $e'), backgroundColor: Colors.red));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Capture failed: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isCapturing = false;
+        });
+      }
     }
   }
 
   Future<void> _submitRegistration() async {
+    final name = _nameController.text.trim();
+    final email = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+    if (name.isEmpty || email.isEmpty || password.isEmpty) {
+      _handleError('Name, email, and password are required.');
+      return;
+    }
+
     setState(() {
       _isSubmitting = true;
+      _submitError = null;
     });
-    
+
     try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.registerUrl),
+      final response = await ApiConfig.post(
+        ApiConfig.registerUrl,
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
-          'name': _nameController.text.trim(),
-          'email': _emailController.text.trim(),
-          'password': _passwordController.text.trim(),
+          'name': name,
+          'email': email,
+          'password': password,
           'images': _capturedImagesBase64,
         }),
-      ).timeout(const Duration(seconds: 15));
-      
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        if (data['success'] == true) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Registration successful!'), backgroundColor: Colors.green));
-            Navigator.of(context).pop(); // Go back to login
+        timeout: const Duration(seconds: 45),
+      );
+
+      Map<String, dynamic> data = {};
+      try {
+        final decoded = json.decode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {}
+
+      if (response.statusCode == 200 && data['success'] == true) {
+        if (mounted) {
+          final isPending = data['approval_status'] != 'approved';
+          if (isPending) {
+            await showDialog<void>(
+              context: context,
+              barrierDismissible: false,
+              builder: (ctx) => AlertDialog(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                title: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.hourglass_top_rounded,
+                        color: Color(0xFFD97706),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Approval Required',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 18,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                content: Text(
+                  'Your registration request for "$name" has been sent to the administrator.\n\nSign-in is currently disabled until your request is reviewed and approved by an admin.',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Color(0xFF475569),
+                    height: 1.45,
+                  ),
+                ),
+                actions: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0066FF),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text(
+                        'Understood',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          } else {
+            showModernSnackBar(
+              context,
+              title: 'WELCOME',
+              message: 'Registration successful! You can now sign in.',
+              type: SnackBarType.success,
+              customIcon: Icons.verified_user_rounded,
+            );
           }
-        } else {
-          _handleError(data['error'] ?? 'Registration failed');
+          if (mounted) {
+            Navigator.of(context).pop();
+          }
         }
       } else {
-        _handleError('Server error: ${response.statusCode}');
+        _handleError(
+          data['error']?.toString() ??
+              data['message']?.toString() ??
+              'Registration failed (HTTP ${response.statusCode})',
+        );
       }
+    } on TimeoutException {
+      _handleError(
+        'Connection timed out trying to reach ${ApiConfig.baseUrl}. Tap Configure Server or make sure Django is running.',
+      );
+    } on SocketException {
+      _handleError(
+        'Could not connect to ${ApiConfig.baseUrl}. Make sure Django is running on port 8000 or tap Configure Server.',
+      );
+    } on http.ClientException {
+      _handleError(
+        'Could not reach server at ${ApiConfig.baseUrl}. Make sure Django is running on port 8000 or tap Configure Server.',
+      );
     } catch (e) {
-      _handleError('Network error: $e');
+      _handleError('Registration error: $e');
     } finally {
       if (mounted) {
         setState(() {
@@ -167,15 +314,27 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       }
     }
   }
-  
+
   void _handleError(String err) {
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err), backgroundColor: Colors.red));
       setState(() {
-        _captureCount = 0;
-        _capturedImagesBase64.clear();
+        _submitError = err;
       });
+      showModernSnackBar(
+        context,
+        title: 'REGISTRATION ISSUE',
+        message: err,
+        type: SnackBarType.error,
+      );
     }
+  }
+
+  void _resetCaptures() {
+    setState(() {
+      _captureCount = 0;
+      _capturedImagesBase64.clear();
+      _submitError = null;
+    });
   }
 
   @override
@@ -208,6 +367,18 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             fontWeight: FontWeight.w800,
           ),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Server Configuration',
+            icon: const Icon(Icons.settings_ethernet_rounded, color: Color(0xFF64748B)),
+            onPressed: () {
+              showDialog(
+                context: context,
+                builder: (context) => const ApiSettingsDialog(),
+              );
+            },
+          ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1.0),
           child: Container(color: const Color(0xFFE2E8F0), height: 1.0),
@@ -274,24 +445,27 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                     const SizedBox(height: 20),
                     
                     if (!_hasPermission)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFFEE2E2)),
-                        ),
-                        child: Row(
-                          children: const [
-                            Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 20),
-                            SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                'Camera access required. Please allow webcam permission.',
-                                style: TextStyle(color: Color(0xFFDC2626), fontSize: 13, fontWeight: FontWeight.w500),
+                      GestureDetector(
+                        onTap: _checkPermissionAndInit,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFFEE2E2)),
+                          ),
+                          child: Row(
+                            children: const [
+                              Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 20),
+                              SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  'Camera access required. Tap here to allow camera permission.',
+                                  style: TextStyle(color: Color(0xFFDC2626), fontSize: 13, fontWeight: FontWeight.w500),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       )
                     else
@@ -345,13 +519,55 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                     _buildInputField('Password', 'Create a password', Icons.lock_outline, true, _passwordController),
                     const SizedBox(height: 16),
                     _buildInputField('Email Address', 'name@example.com', Icons.mail_outline, false, _emailController),
+                    if (_submitError != null) ...[
+                      const SizedBox(height: 16),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFFECACA)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _submitError!,
+                              style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            if (_submitError!.contains('connect') ||
+                                _submitError!.contains('timed out') ||
+                                _submitError!.contains('server'))
+                              TextButton.icon(
+                                onPressed: () {
+                                  showDialog(
+                                    context: context,
+                                    builder: (context) => const ApiSettingsDialog(),
+                                  );
+                                },
+                                icon: const Icon(Icons.settings_ethernet_rounded, size: 16, color: Color(0xFF2563EB)),
+                                label: const Text(
+                                  'Configure / Auto-Detect Server',
+                                  style: TextStyle(color: Color(0xFF2563EB), fontWeight: FontWeight.w700, fontSize: 12.5),
+                                ),
+                                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 24),
                     
                     SizedBox(
                       width: double.infinity,
                       height: 52,
                       child: ElevatedButton.icon(
-                        onPressed: (_hasPermission && !_isSubmitting) ? _captureImage : null,
+                        onPressed: (_captureCount >= _maxCaptures
+                                ? !_isSubmitting
+                                : (_hasPermission && !_isSubmitting && !_isCapturing))
+                            ? _captureImage
+                            : null,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF2563EB),
                           foregroundColor: Colors.white,
@@ -359,15 +575,31 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           elevation: 0,
                         ),
-                        icon: _isSubmitting 
+                        icon: (_isSubmitting || _isCapturing)
                             ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Icon(Icons.camera_alt, size: 20),
+                            : Icon(_captureCount >= _maxCaptures ? Icons.cloud_upload_rounded : Icons.camera_alt, size: 20),
                         label: Text(
-                          _isSubmitting ? 'Registering...' : 'Capture $currentStep/$_maxCaptures', 
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)
+                          _isSubmitting
+                              ? 'Registering...'
+                              : (_captureCount >= _maxCaptures
+                                  ? 'Retry Registration'
+                                  : 'Capture $currentStep/$_maxCaptures'),
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                         ),
                       ),
                     ),
+                    if (_captureCount > 0 && !_isSubmitting) ...[
+                      const SizedBox(height: 8),
+                      Center(
+                        child: TextButton(
+                          onPressed: _resetCaptures,
+                          child: const Text(
+                            'Retake Photos',
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 24),
                     
                     Row(

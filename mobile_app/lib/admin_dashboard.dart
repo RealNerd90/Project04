@@ -20,6 +20,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String _errorMessage = '';
   
   int _totalStudents = 0;
+  int _pendingApprovals = 0;
   double _attendancePercentage = 0.0;
   int _lateArrivals = 0;
   int _activeNow = 0;
@@ -47,15 +48,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       final dateStr = "${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}";
       final url = "${ApiConfig.adminDashboardUrl}?date=$dateStr";
-      final response = await http
-          .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiConfig.get(
+        url,
+        timeout: const Duration(seconds: 10),
+      );
           
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['success'] == true) {
           setState(() {
             _totalStudents = data['total_students'] ?? 0;
+            _pendingApprovals = data['pending_approvals'] ?? 0;
             _attendancePercentage = (data['attendance_percentage'] ?? 0.0).toDouble();
             _lateArrivals = data['late_arrivals'] ?? 0;
             _activeNow = data['active_now'] ?? 0;
@@ -138,6 +141,73 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         )
                       else ...[
                         _buildOverviewHeader(),
+                        if (_pendingApprovals > 0) ...[
+                          const SizedBox(height: 16),
+                          GestureDetector(
+                            onTap: () {
+                              Navigator.of(context)
+                                  .push(
+                                    MaterialPageRoute(
+                                      builder: (context) => const AdminStudentsScreen(
+                                        initialFilter: 'Pending',
+                                      ),
+                                    ),
+                                  )
+                                  .then((_) => _fetchDashboardData());
+                            },
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFBEB),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: const Color(0xFFF59E0B), width: 1.3),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFEF3C7),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: const Icon(
+                                      Icons.how_to_reg_rounded,
+                                      color: Color(0xFFD97706),
+                                      size: 22,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '$_pendingApprovals Pending Registration Request${_pendingApprovals == 1 ? '' : 's'}',
+                                          style: const TextStyle(
+                                            color: Color(0xFF92400E),
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        const Text(
+                                          'Tap to review and approve or reject new users.',
+                                          style: TextStyle(
+                                            color: Color(0xFFB45309),
+                                            fontWeight: FontWeight.w500,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFFD97706), size: 16),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 16),
                         _buildTotalStudentsCard(),
                         const SizedBox(height: 16),
@@ -180,7 +250,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             if (index == 1) {
               Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminGeofencingScreen()));
             } else if (index == 2) {
-              Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminStudentsScreen()));
+              Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (context) => const AdminStudentsScreen()))
+                  .then((_) => _fetchDashboardData());
             } else if (index == 3) {
               Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
             } else {
@@ -279,59 +351,63 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ),
         const SizedBox(width: 4),
         // Active profile dropdown menu with Logout
-        PopupMenuButton<String>(
-          tooltip: 'Admin Account Menu',
-          offset: const Offset(0, 48),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          onSelected: (val) {
-            if (val == 'settings') {
-              Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
-            } else if (val == 'logout') {
-              _showLogoutDialog();
-            }
-          },
-          itemBuilder: (context) => [
-            const PopupMenuItem(
-              enabled: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
-                  Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                  SizedBox(height: 6),
-                  Divider(height: 1),
-                ],
+        buildNoSplashTapWrapper(
+          context,
+          child: PopupMenuButton<String>(
+            tooltip: 'Admin Account Menu',
+            offset: const Offset(0, 48),
+            borderRadius: BorderRadius.circular(18),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            onSelected: (val) {
+              if (val == 'settings') {
+                Navigator.of(context).push(MaterialPageRoute(builder: (context) => const AdminSettingsScreen()));
+              } else if (val == 'logout') {
+                _showLogoutDialog();
+              }
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                enabled: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('admin@gmail.com', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                    Text('System Administrator', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                    SizedBox(height: 6),
+                    Divider(height: 1),
+                  ],
+                ),
               ),
-            ),
-            const PopupMenuItem(
-              value: 'settings',
-              child: Row(
-                children: [
-                  Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
-                  SizedBox(width: 10),
-                  Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                ],
+              const PopupMenuItem(
+                value: 'settings',
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_outlined, color: Color(0xFF0F172A), size: 18),
+                    SizedBox(width: 10),
+                    Text('System Settings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  ],
+                ),
               ),
-            ),
-            const PopupMenuItem(
-              value: 'logout',
-              child: Row(
-                children: [
-                  Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
-                  SizedBox(width: 10),
-                  Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
-                ],
+              const PopupMenuItem(
+                value: 'logout',
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                    SizedBox(width: 10),
+                    Text('Logout', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
               ),
+            ],
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: const BoxDecoration(
+                color: Color(0xFF3B82F6),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
             ),
-          ],
-          child: Container(
-            width: 36,
-            height: 36,
-            decoration: const BoxDecoration(
-              color: Color(0xFF3B82F6),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.person_outline_rounded, color: Colors.white, size: 20),
           ),
         ),
       ],

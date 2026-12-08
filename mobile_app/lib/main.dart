@@ -1,6 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, SocketException, File;
+import 'dart:io'
+    show
+        Platform,
+        SocketException,
+        File,
+        Socket,
+        RawDatagramSocket,
+        RawSocketEvent,
+        InternetAddress,
+        InternetAddressType,
+        NetworkInterface;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
@@ -20,29 +30,429 @@ import 'recalibrate_face_screen.dart';
 
 class ApiConfig {
   static String? customHost;
+  static String? _lastWorkingHost;
+  static String? _discoveredHost;
+  static DateTime? _lastVerifiedAt;
+  static Future<String?>? _discoverFuture;
+
+  /// Normalize user-entered server input (IP, host:port, or URL) to a host name/IP.
+  static String? normalizeHost(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    final candidate = trimmed.contains('://') ? trimmed : 'http://$trimmed';
+    final uri = Uri.tryParse(candidate);
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.host;
+    }
+    return trimmed
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .split(':')
+        .first
+        .trim();
+  }
+
+  static String _baseUrlFor(String? rawHost) {
+    final trimmed = (rawHost ?? '').trim();
+    if (trimmed.isEmpty) return 'http://127.0.0.1:8000';
+    final hasScheme = trimmed.contains('://');
+    final uri = Uri.tryParse(hasScheme ? trimmed : 'http://$trimmed');
+    if (uri != null && uri.host.isNotEmpty) {
+      final scheme = hasScheme ? uri.scheme : 'http';
+      final port = uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 8000);
+      final showPort =
+          !((scheme == 'https' && port == 443) || (scheme == 'http' && port == 80));
+      return '$scheme://${uri.host}${showPort ? ':$port' : ''}';
+    }
+    return 'http://$trimmed:8000';
+  }
 
   static String get host {
-    if (customHost != null && customHost!.trim().isNotEmpty) {
-      return customHost!.trim();
+    if (_discoveredHost != null && _discoveredHost!.isNotEmpty) {
+      return _discoveredHost!;
     }
-    if (kIsWeb) {
-      return '127.0.0.1';
+    final normalizedCustom = normalizeHost(customHost);
+    if (normalizedCustom != null && normalizedCustom.isNotEmpty) {
+      return normalizedCustom;
     }
-    try {
-      if (Platform.isAndroid) {
-        return '127.0.0.1'; // We are using adb reverse
-      }
-    } catch (_) {}
+    if (_lastWorkingHost != null && _lastWorkingHost!.isNotEmpty) {
+      return _lastWorkingHost!;
+    }
     return '127.0.0.1';
   }
 
   static String get baseUrl {
+    final normalizedCustom = normalizeHost(customHost);
+    if (normalizedCustom != null &&
+        normalizedCustom.isNotEmpty &&
+        (_discoveredHost == null || _discoveredHost == normalizedCustom)) {
+      return _baseUrlFor(customHost);
+    }
+    return _baseUrlFor(host);
+  }
+
+  static Future<void> initialize() async {
     try {
-      if (Platform.isAndroid) {
-        return 'http://127.0.0.1:8000'; // Uses the adb reverse tcp:8000 tcp:8000 tunnel from start_servers.bat
+      final prefs = await SharedPreferences.getInstance();
+      customHost = prefs.getString('customHost');
+      _lastWorkingHost = prefs.getString('lastWorkingHost');
+    } catch (_) {}
+  }
+
+  static Future<void> setCustomHostValue(String? rawHost) async {
+    final trimmed = (rawHost ?? '').trim();
+    final prefs = await SharedPreferences.getInstance();
+    if (trimmed.isNotEmpty) {
+      await prefs.setString('customHost', trimmed);
+      customHost = trimmed;
+      _discoveredHost = normalizeHost(trimmed);
+    } else {
+      await prefs.remove('customHost');
+      customHost = null;
+      _discoveredHost = null;
+    }
+    _lastVerifiedAt = null;
+  }
+
+  static Future<bool> checkHealth(
+    String targetHostOrUrl, {
+    Duration timeout = const Duration(milliseconds: 900),
+  }) async {
+    try {
+      final candidateBase = _baseUrlFor(targetHostOrUrl);
+      final uri = Uri.parse('$candidateBase/api/mobile/health/');
+      final response = await http.get(uri).timeout(timeout);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map &&
+            (decoded['service'] == 'attendance_pro' || decoded['ok'] == true)) {
+          return true;
+        }
       }
     } catch (_) {}
-    return 'http://$host:8000';
+    return false;
+  }
+
+  static Future<void> _acceptWorkingHost(String workingHost) async {
+    final normalized = normalizeHost(workingHost) ?? workingHost;
+    _discoveredHost = normalized;
+    _lastWorkingHost = normalized;
+    _lastVerifiedAt = DateTime.now();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('lastWorkingHost', normalized);
+    } catch (_) {}
+  }
+
+  static Future<String?> autoDiscover({bool force = false}) {
+    if (_discoverFuture != null) {
+      return _discoverFuture!;
+    }
+    _discoverFuture = _runAutoDiscover(force: force).whenComplete(() {
+      _discoverFuture = null;
+    });
+    return _discoverFuture!;
+  }
+
+  static Future<String?> _runAutoDiscover({bool force = false}) async {
+    if (!force &&
+        _lastVerifiedAt != null &&
+        DateTime.now().difference(_lastVerifiedAt!) < const Duration(seconds: 3)) {
+      if (await checkHealth(baseUrl, timeout: const Duration(milliseconds: 600))) {
+        return host;
+      }
+    }
+
+    // Wave 1: Direct priority candidates (USB adb reverse, customHost, cached host, emulator)
+    final candidates = <String>[];
+    void addCandidate(String? val) {
+      final norm = normalizeHost(val);
+      if (norm != null && norm.isNotEmpty && !candidates.contains(norm)) {
+        candidates.add(norm);
+      }
+    }
+
+    addCandidate(customHost);
+    addCandidate('127.0.0.1');
+    addCandidate(_lastWorkingHost);
+    if (!kIsWeb) {
+      try {
+        if (Platform.isAndroid) {
+          addCandidate('10.0.2.2');
+        }
+      } catch (_) {}
+    }
+
+    final wave1Results = await Future.wait(
+      candidates.map((c) async {
+        final ok = await checkHealth(
+          c == normalizeHost(customHost) ? (customHost ?? c) : c,
+          timeout: const Duration(milliseconds: 900),
+        );
+        return ok ? c : null;
+      }),
+    );
+
+    for (final match in wave1Results) {
+      if (match != null) {
+        await _acceptWorkingHost(match);
+        return match;
+      }
+    }
+
+    if (kIsWeb) return null;
+
+    // Wave 2: UDP broadcast discovery on port 8001 (fast Wi-Fi/LAN discovery)
+    final udpHost = await _discoverViaUdp();
+    if (udpHost != null) {
+      await _acceptWorkingHost(udpHost);
+      return udpHost;
+    }
+
+    // Wave 3: Parallel /24 LAN TCP probe (works even when hotspot/router blocks UDP broadcast)
+    final lanHost = await _probeLanSubnets();
+    if (lanHost != null) {
+      await _acceptWorkingHost(lanHost);
+      return lanHost;
+    }
+
+    return null;
+  }
+
+  static Future<String?> _discoverViaUdp() async {
+    if (kIsWeb) return null;
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      socket.broadcastEnabled = true;
+
+      final targets = <InternetAddress>[InternetAddress('255.255.255.255')];
+      try {
+        final interfaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+        );
+        for (final iface in interfaces) {
+          for (final addr in iface.addresses) {
+            final parts = addr.address.split('.');
+            if (parts.length == 4) {
+              targets.add(InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'));
+            }
+          }
+        }
+      } catch (_) {}
+
+      final completer = Completer<String?>();
+      final sub = socket.listen((event) async {
+        if (event == RawSocketEvent.read) {
+          final dg = socket?.receive();
+          if (dg == null) return;
+          final msg = utf8.decode(dg.data, allowMalformed: true);
+          if (msg.contains('attendance_pro')) {
+            final senderIp = dg.address.address;
+            if (!completer.isCompleted && await checkHealth(senderIp)) {
+              completer.complete(senderIp);
+            }
+          }
+        }
+      });
+
+      final packet = utf8.encode('ATTENDANCE_DISCOVER');
+      for (final target in targets) {
+        try {
+          socket.send(packet, target, 8001);
+        } catch (_) {}
+      }
+
+      Timer(const Duration(milliseconds: 200), () {
+        if (completer.isCompleted || socket == null) return;
+        for (final target in targets) {
+          try {
+            socket.send(packet, target, 8001);
+          } catch (_) {}
+        }
+      });
+
+      final found = await completer.future.timeout(
+        const Duration(milliseconds: 850),
+        onTimeout: () => null,
+      );
+      await sub.cancel();
+      return found;
+    } catch (_) {
+      return null;
+    } finally {
+      socket?.close();
+    }
+  }
+
+  static Future<String?> _probeTcpAndHealth(String ip) async {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        ip,
+        8000,
+        timeout: const Duration(milliseconds: 450),
+      );
+      socket.destroy();
+      socket = null;
+      if (await checkHealth(ip, timeout: const Duration(milliseconds: 900))) {
+        return ip;
+      }
+    } catch (_) {
+      // Unreachable host on subnet
+    } finally {
+      socket?.destroy();
+    }
+    return null;
+  }
+
+  static Future<String?> _probeLanSubnets() async {
+    if (kIsWeb) return null;
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      final subnets = <(String, String)>[];
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          final parts = ip.split('.');
+          if (parts.length != 4) continue;
+          // Prioritize private LAN ranges (Wi-Fi / Mobile Hotspot)
+          final isPrivate = ip.startsWith('192.168.') ||
+              ip.startsWith('10.') ||
+              (ip.startsWith('172.') &&
+                  (int.tryParse(parts[1]) ?? 0) >= 16 &&
+                  (int.tryParse(parts[1]) ?? 0) <= 31);
+          if (!isPrivate) continue;
+          final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
+          if (!subnets.any((s) => s.$1 == prefix)) {
+            subnets.add((prefix, ip));
+          }
+        }
+      }
+
+      for (final (prefix, selfIp) in subnets) {
+        final ips = <String>[];
+        for (int i = 1; i <= 254; i++) {
+          final candidate = '$prefix.$i';
+          if (candidate != selfIp) {
+            ips.add(candidate);
+          }
+        }
+        const batchSize = 90;
+        for (int start = 0; start < ips.length; start += batchSize) {
+          final end =
+              (start + batchSize < ips.length) ? start + batchSize : ips.length;
+          final chunk = ips.sublist(start, end);
+          final results = await Future.wait(chunk.map(_probeTcpAndHealth));
+          for (final match in results) {
+            if (match != null) return match;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Uri _resolveCurrentUri(String urlOrPath) {
+    if (urlOrPath.startsWith('/')) {
+      return Uri.parse('$baseUrl$urlOrPath');
+    }
+    final parsed = Uri.tryParse(urlOrPath);
+    if (parsed != null && parsed.hasScheme) {
+      final rel = '${parsed.path}${parsed.hasQuery ? '?${parsed.query}' : ''}';
+      return Uri.parse('$baseUrl$rel');
+    }
+    return Uri.parse('$baseUrl/$urlOrPath');
+  }
+
+  static Future<http.Response> _runWithDiscoveryRetry(
+    String urlOrPath,
+    Future<http.Response> Function(Uri uri) sender,
+  ) async {
+    try {
+      return await sender(_resolveCurrentUri(urlOrPath));
+    } on SocketException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await sender(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    } on TimeoutException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await sender(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    } on http.ClientException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await sender(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    }
+  }
+
+  static Future<http.Response> get(
+    String urlOrPath, {
+    Map<String, String>? headers,
+    Duration timeout = const Duration(seconds: 10),
+  }) {
+    return _runWithDiscoveryRetry(
+      urlOrPath,
+      (uri) => http.get(uri, headers: headers).timeout(timeout),
+    );
+  }
+
+  static Future<http.Response> post(
+    String urlOrPath, {
+    Map<String, String>? headers,
+    Object? body,
+    Duration timeout = const Duration(seconds: 15),
+  }) {
+    return _runWithDiscoveryRetry(
+      urlOrPath,
+      (uri) => http.post(uri, headers: headers, body: body).timeout(timeout),
+    );
+  }
+
+  static Future<http.StreamedResponse> sendMultipartFile({
+    required String urlOrPath,
+    required String fieldName,
+    required String filePath,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    Future<http.StreamedResponse> attempt(Uri uri) async {
+      final req = http.MultipartRequest('POST', uri);
+      req.files.add(await http.MultipartFile.fromPath(fieldName, filePath));
+      return req.send().timeout(timeout);
+    }
+
+    try {
+      return await attempt(_resolveCurrentUri(urlOrPath));
+    } on SocketException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await attempt(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    } on TimeoutException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await attempt(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    } on http.ClientException {
+      final discovered = await autoDiscover(force: true);
+      if (discovered != null) {
+        return await attempt(_resolveCurrentUri(urlOrPath));
+      }
+      rethrow;
+    }
   }
 
   static String get loginUrl => '$baseUrl/api/mobile/login/';
@@ -65,6 +475,10 @@ class ApiConfig {
       '$baseUrl/api/mobile/admin/students/$id/delete/';
   static String adminStudentUpdateUrl(int id) =>
       '$baseUrl/api/mobile/admin/students/$id/update/';
+  static String adminStudentApproveUrl(int id) =>
+      '$baseUrl/api/mobile/admin/students/$id/approve/';
+  static String adminStudentRejectUrl(int id) =>
+      '$baseUrl/api/mobile/admin/students/$id/reject/';
   static String get mobileSettingsUrl => '$baseUrl/api/mobile/settings/';
   static String get mobileSettingsUpdateUrl =>
       '$baseUrl/api/mobile/settings/update/';
@@ -102,6 +516,88 @@ class ApiConfig {
         : '';
     return '$baseUrl/api/mobile/analytics/?name=${Uri.encodeComponent(name)}$queryParam';
   }
+}
+
+/// Prominent red highlighted banner used across sign-in flows when access is denied.
+Widget buildSignInErrorBanner(String message, {String approvalStatus = ''}) {
+  final isPending = approvalStatus == 'pending';
+  final isRejected = approvalStatus == 'rejected';
+  final isApprovalBlocked = isPending || isRejected;
+  final title = isPending
+      ? 'SIGN-IN DISABLED • PENDING ADMIN APPROVAL'
+      : isRejected
+          ? 'REGISTRATION REJECTED'
+          : 'SIGN-IN NOTICE';
+
+  return Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFEF2F2),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(
+        color: const Color(0xFFEF4444),
+        width: isApprovalBlocked ? 1.6 : 1.2,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+          blurRadius: 12,
+          offset: const Offset(0, 4),
+        ),
+      ],
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFEE2E2),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(
+            isPending
+                ? Icons.lock_clock_rounded
+                : isRejected
+                    ? Icons.block_rounded
+                    : Icons.error_outline_rounded,
+            color: const Color(0xFFDC2626),
+            size: 20,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isApprovalBlocked) ...[
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Color(0xFFDC2626),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+              ],
+              Text(
+                message,
+                style: const TextStyle(
+                  color: Color(0xFFB91C1C),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class LocationHelper {
@@ -182,6 +678,29 @@ class ThemeController {
     if (themeMode.value == ThemeMode.light) return 'light';
     return 'system';
   }
+}
+
+/// Removes the default rectangular ink/splash highlight box on avatar menu buttons.
+Widget buildNoSplashTapWrapper(
+  BuildContext context, {
+  required Widget child,
+  ShapeBorder shape = const CircleBorder(),
+}) {
+  return Theme(
+    data: Theme.of(context).copyWith(
+      splashFactory: NoSplash.splashFactory,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      hoverColor: Colors.transparent,
+      focusColor: Colors.transparent,
+    ),
+    child: Material(
+      type: MaterialType.transparency,
+      shape: shape,
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    ),
+  );
 }
 
 enum SnackBarType { info, success, warning, error }
@@ -295,7 +814,8 @@ void showModernSnackBar(
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
-  ApiConfig.customHost = prefs.getString('customHost');
+  await ApiConfig.initialize();
+  unawaited(ApiConfig.autoDiscover());
   final savedTheme = prefs.getString('selected_theme') ?? 'system';
   ThemeController.setTheme(savedTheme);
   runApp(const AttendanceMobileApp());
@@ -396,9 +916,17 @@ class WelcomeScreen extends StatelessWidget {
         ],
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 40.0),
-          child: Column(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: IntrinsicHeight(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24.0,
+                    vertical: 24.0,
+                  ),
+                  child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -581,6 +1109,10 @@ class WelcomeScreen extends StatelessWidget {
             ],
           ),
         ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -598,6 +1130,7 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
   bool _hasPermission = false;
   bool _isLoading = false;
   String _errorMessage = '';
+  String _approvalStatus = '';
 
   @override
   void initState() {
@@ -676,6 +1209,7 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = '';
+      _approvalStatus = '';
     });
 
     try {
@@ -683,15 +1217,20 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
       final bytes = await image.readAsBytes();
       final base64Image = base64Encode(bytes);
 
-      final response = await http
-          .post(
-            Uri.parse(ApiConfig.signInScanUrl),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'image': base64Image}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiConfig.post(
+        ApiConfig.signInScanUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'image': base64Image}),
+        timeout: const Duration(seconds: 25),
+      );
 
-      final data = jsonDecode(response.body);
+      Map<String, dynamic> data = {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {}
 
       if (response.statusCode == 200 && data['success'] == true) {
         if (!mounted) return;
@@ -707,18 +1246,26 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
         );
       } else {
         setState(() {
-          _errorMessage = data['error'] ?? data['message'] ?? 'Sign in failed.';
+          _approvalStatus = (data['approval_status'] ?? '').toString();
+          _errorMessage =
+              (data['error'] ?? data['message'] ?? 'Sign in failed.')
+                  .toString();
         });
       }
     } on TimeoutException {
       setState(() {
         _errorMessage =
-            'Connection timed out. Please ensure backend server is running.';
+            'Connection timed out trying to reach ${ApiConfig.baseUrl}. Tap the settings icon on Home or start Django on port 8000.';
       });
     } on SocketException {
       setState(() {
         _errorMessage =
-            'Network error connecting to ${ApiConfig.baseUrl}. Make sure your server is running.';
+            'Could not connect to ${ApiConfig.baseUrl}. Make sure Django is running on port 8000 or set the PC IP in Server Configuration.';
+      });
+    } on http.ClientException {
+      setState(() {
+        _errorMessage =
+            'Could not reach server at ${ApiConfig.baseUrl}. Make sure Django is running on port 8000.';
       });
     } catch (e) {
       setState(() {
@@ -863,13 +1410,9 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
               ],
 
               if (_errorMessage.isNotEmpty) ...[
-                Text(
+                buildSignInErrorBanner(
                   _errorMessage,
-                  style: const TextStyle(
-                    color: Colors.red,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  textAlign: TextAlign.center,
+                  approvalStatus: _approvalStatus,
                 ),
                 const SizedBox(height: 16),
               ],
@@ -985,7 +1528,13 @@ class _SignInScannerScreenState extends State<SignInScannerScreen> {
                     ),
                   ),
                   GestureDetector(
-                    onTap: () {},
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (context) => const RegistrationScreen(),
+                        ),
+                      );
+                    },
                     child: const Text(
                       'Register Now',
                       style: TextStyle(
@@ -1037,6 +1586,7 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
   final _passwordController = TextEditingController();
   bool _isLoading = false;
   String _errorMessage = '';
+  String _approvalStatus = '';
   bool _obscurePassword = true;
 
   Future<void> _login() async {
@@ -1046,6 +1596,7 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
     if (email.isEmpty || password.isEmpty) {
       setState(() {
         _errorMessage = 'Please fill in all fields';
+        _approvalStatus = '';
       });
       return;
     }
@@ -1053,18 +1604,24 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = '';
+      _approvalStatus = '';
     });
 
     try {
-      final response = await http
-          .post(
-            Uri.parse(ApiConfig.loginUrl),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'username': email, 'password': password}),
-          )
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiConfig.post(
+        ApiConfig.loginUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'username': email, 'password': password}),
+        timeout: const Duration(seconds: 10),
+      );
 
-      final data = jsonDecode(response.body);
+      Map<String, dynamic> data = {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {}
 
       if (response.statusCode == 200 && data['success'] == true) {
         if (!mounted) return;
@@ -1080,21 +1637,28 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
         );
       } else {
         setState(() {
+          _approvalStatus = (data['approval_status'] ?? '').toString();
           _errorMessage =
-              data['error'] ??
-              data['message'] ??
-              'Login failed. Please check your credentials.';
+              (data['error'] ??
+                      data['message'] ??
+                      'Login failed. Please check your credentials.')
+                  .toString();
         });
       }
     } on TimeoutException {
       setState(() {
         _errorMessage =
-            'Connection timed out. Make sure the backend server is running on port 8000.';
+            'Connection timed out. Make sure the backend server is running on port 8000 or tap Configure Server below.';
       });
     } on SocketException {
       setState(() {
         _errorMessage =
-            'Could not connect to ${ApiConfig.baseUrl}. Make sure your Django server is running.';
+            'Could not connect to ${ApiConfig.baseUrl}. Make sure your Django server is running or tap Configure Server below.';
+      });
+    } on http.ClientException {
+      setState(() {
+        _errorMessage =
+            'Could not connect to ${ApiConfig.baseUrl}. Make sure your Django server is running or tap Configure Server below.';
       });
     } catch (e) {
       setState(() {
@@ -1193,14 +1757,39 @@ class _ManualLoginScreenState extends State<ManualLoginScreen> {
                     if (_errorMessage.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 16),
-                        child: Text(
-                          _errorMessage,
-                          style: const TextStyle(
-                            color: Color(0xFFEF4444),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          textAlign: TextAlign.center,
+                        child: Column(
+                          children: [
+                            buildSignInErrorBanner(
+                              _errorMessage,
+                              approvalStatus: _approvalStatus,
+                            ),
+                            if (_errorMessage.contains('Could not connect') ||
+                                _errorMessage.contains('timed out')) ...[
+                              const SizedBox(height: 8),
+                              TextButton.icon(
+                                onPressed: () {
+                                  showDialog(
+                                    context: context,
+                                    builder: (context) =>
+                                        const ApiSettingsDialog(),
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.settings_ethernet_rounded,
+                                  size: 16,
+                                  color: Color(0xFF0066FF),
+                                ),
+                                label: const Text(
+                                  'Configure / Auto-Detect Server',
+                                  style: TextStyle(
+                                    color: Color(0xFF0066FF),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
 
@@ -1611,10 +2200,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final MapController _mapController = MapController();
 
   // Dynamic Profile State
-  String _profileFullName = "Amartya";
+  late String _profileFullName = widget.userName;
   String _profileDob = "";
   String _profileGender = "Male";
-  String _profileEmail = "amartyakalita2004@gmail.com";
+  String _profileEmail = "";
   String _profileRole = "";
   bool _isLoadingProfile = false;
   String _avatarType = "registered";
@@ -1624,6 +2213,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _profileFullName = widget.userName;
     _fetchDashboardData();
     _fetchAnalyticsData();
     _fetchProfileData();
@@ -1644,10 +2234,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _isLoadingProfile = true;
     });
     try {
-      final url = Uri.parse(
+      final response = await ApiConfig.get(
         '${ApiConfig.profileUrl}?name=${Uri.encodeComponent(widget.userName)}',
+        timeout: const Duration(seconds: 8),
       );
-      final response = await http.get(url).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data is Map<String, dynamic>) {
@@ -1713,10 +2303,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _fetchSettingsData() async {
     try {
-      final url = Uri.parse(
+      final response = await ApiConfig.get(
         '${ApiConfig.mobileSettingsUrl}?name=${Uri.encodeComponent(widget.userName)}',
+        timeout: const Duration(seconds: 8),
       );
-      final response = await http.get(url).timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data is Map<String, dynamic> && data['success'] == true) {
@@ -1774,20 +2364,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await prefs.setString('selected_theme', _selectedTheme);
 
     try {
-      final url = Uri.parse(ApiConfig.mobileSettingsUpdateUrl);
-      await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode({
-              'name': widget.userName,
-              'attendance_alert': _attendanceAlertEnabled,
-              'selected_sound': _selectedSound,
-              'theme': _selectedTheme,
-              'email': _profileEmail,
-            }),
-          )
-          .timeout(const Duration(seconds: 5));
+      await ApiConfig.post(
+        ApiConfig.mobileSettingsUpdateUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'name': widget.userName,
+          'attendance_alert': _attendanceAlertEnabled,
+          'selected_sound': _selectedSound,
+          'theme': _selectedTheme,
+          'email': _profileEmail,
+        }),
+        timeout: const Duration(seconds: 5),
+      );
     } catch (e) {
       debugPrint("Error persisting settings to server: $e");
     }
@@ -1929,8 +2517,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
 
     try {
-      final uri = Uri.parse(ApiConfig.dashboardUrl(widget.userName, y, m));
-      final response = await http.get(uri).timeout(const Duration(seconds: 8));
+      final response = await ApiConfig.get(
+        ApiConfig.dashboardUrl(widget.userName, y, m),
+        timeout: const Duration(seconds: 8),
+      );
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -2142,8 +2732,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
 
     try {
-      final uri = Uri.parse(ApiConfig.analyticsUrl(widget.userName, monthKey));
-      final response = await http.get(uri).timeout(const Duration(seconds: 8));
+      final response = await ApiConfig.get(
+        ApiConfig.analyticsUrl(widget.userName, monthKey),
+        timeout: const Duration(seconds: 8),
+      );
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -2942,154 +3534,160 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final Color avatarBg =
         isDark ? const Color(0xFF0B132B) : const Color(0xFFEFF6FF);
 
-    return PopupMenuButton<String>(
-      tooltip: 'Account Menu',
-      offset: const Offset(0, 50),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: isDark
-            ? const BorderSide(color: Color(0xFF2D3748), width: 1.2)
-            : BorderSide.none,
-      ),
-      elevation: 8,
-      shadowColor: Colors.black.withOpacity(0.18),
-      color: menuBg,
-      onSelected: (value) {
-        if (value == 'logout') {
-          _showLogoutDialog();
-        } else if (value == 'profile') {
-          setState(() => _currentIndex = 2);
-        } else if (value == 'settings') {
-          setState(() => _currentIndex = 3);
-        }
-      },
-      itemBuilder: (context) => [
-        // User identity info header
-        PopupMenuItem<String>(
-          enabled: false,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 19,
-                backgroundColor: avatarBg,
-                child: Text(
-                  widget.userName.isNotEmpty
-                      ? widget.userName[0].toUpperCase()
-                      : 'U',
-                  style: const TextStyle(
-                    color: Color(0xFF0084FF),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 16,
+    final popupButton = buildNoSplashTapWrapper(
+      context,
+      shape: child != null
+          ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+          : const CircleBorder(),
+      child: PopupMenuButton<String>(
+        tooltip: 'Account Menu',
+        offset: const Offset(0, 50),
+        borderRadius: child != null
+            ? BorderRadius.circular(12)
+            : BorderRadius.circular(18),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: isDark
+              ? const BorderSide(color: Color(0xFF2D3748), width: 1.2)
+              : BorderSide.none,
+        ),
+        elevation: 8,
+        shadowColor: Colors.black.withOpacity(0.18),
+        color: menuBg,
+        onSelected: (value) {
+          if (value == 'logout') {
+            _showLogoutDialog();
+          } else if (value == 'profile') {
+            setState(() => _currentIndex = 2);
+          } else if (value == 'settings') {
+            setState(() => _currentIndex = 3);
+          }
+        },
+        itemBuilder: (context) => [
+          // User identity info header
+          PopupMenuItem<String>(
+            enabled: false,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 19,
+                  backgroundColor: avatarBg,
+                  child: Text(
+                    widget.userName.isNotEmpty
+                        ? widget.userName[0].toUpperCase()
+                        : 'U',
+                    style: const TextStyle(
+                      color: Color(0xFF0084FF),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.userName,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
-                        color: textPrimary,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.userName,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          color: textPrimary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _profileEmail.isNotEmpty
-                          ? _profileEmail
-                          : 'Logged in employee',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: textSecondary,
-                        fontWeight: FontWeight.w500,
+                      const SizedBox(height: 2),
+                      Text(
+                        _profileEmail.isNotEmpty
+                            ? _profileEmail
+                            : 'Logged in employee',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: textSecondary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        PopupMenuDivider(
-          height: 1,
-        ),
-        // My Profile item
-        PopupMenuItem<String>(
-          value: 'profile',
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            children: [
-              Icon(
-                Icons.person_outline_rounded,
-                size: 20,
-                color: iconColor,
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'My Profile',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: textPrimary,
+          PopupMenuDivider(
+            height: 1,
+          ),
+          // My Profile item
+          PopupMenuItem<String>(
+            value: 'profile',
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.person_outline_rounded,
+                  size: 20,
+                  color: iconColor,
                 ),
-              ),
-            ],
-          ),
-        ),
-        // Settings item
-        PopupMenuItem<String>(
-          value: 'settings',
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            children: [
-              Icon(Icons.settings_outlined, size: 20, color: iconColor),
-              const SizedBox(width: 12),
-              Text(
-                'Settings',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: textPrimary,
+                const SizedBox(width: 12),
+                Text(
+                  'My Profile',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        PopupMenuDivider(
-          height: 1,
-        ),
-        // Log Out item
-        const PopupMenuItem<String>(
-          value: 'logout',
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            children: [
-              Icon(Icons.logout_rounded, size: 20, color: Color(0xFFEF4444)),
-              SizedBox(width: 12),
-              Text(
-                'Log Out',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFEF4444),
+          // Settings item
+          PopupMenuItem<String>(
+            value: 'settings',
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Row(
+              children: [
+                Icon(Icons.settings_outlined, size: 20, color: iconColor),
+                const SizedBox(width: 12),
+                Text(
+                  'Settings',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
-      child:
-          child ??
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 8.0),
-            child: CircleAvatar(
+          PopupMenuDivider(
+            height: 1,
+          ),
+          // Log Out item
+          const PopupMenuItem<String>(
+            value: 'logout',
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Row(
+              children: [
+                Icon(Icons.logout_rounded, size: 20, color: Color(0xFFEF4444)),
+                SizedBox(width: 12),
+                Text(
+                  'Log Out',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFEF4444),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        child:
+            child ??
+            CircleAvatar(
               radius: 18,
               backgroundColor: const Color(0xFFEFF6FF),
               child: ClipOval(
@@ -3118,8 +3716,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
               ),
             ),
-          ),
+      ),
     );
+
+    if (child == null) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 16.0, left: 8.0),
+        child: popupButton,
+      );
+    }
+    return popupButton;
   }
 
   void _showLogoutDialog() {
@@ -5355,13 +5961,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         'action': action,
         'image': ?base64Image,
       };
-      final response = await http
-          .post(
-            Uri.parse(ApiConfig.userAvatarUpdateUrl),
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode(payload),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiConfig.post(
+        ApiConfig.userAvatarUpdateUrl,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode(payload),
+        timeout: const Duration(seconds: 15),
+      );
 
       final resData = json.decode(response.body);
       if (response.statusCode == 200 && resData['success'] == true) {
@@ -6359,8 +6964,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               final navigator = Navigator.of(ctx);
                               setModalState(() => isSaving = true);
                               try {
-                                final res = await http.post(
-                                  Uri.parse(ApiConfig.profileUrl),
+                                final res = await ApiConfig.post(
+                                  ApiConfig.profileUrl,
                                   headers: {'Content-Type': 'application/json'},
                                   body: json.encode({
                                     'name': widget.userName,
@@ -6372,6 +6977,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         ? selectedRole!.toLowerCase()
                                         : '',
                                   }),
+                                  timeout: const Duration(seconds: 10),
                                 );
                                 if (res.statusCode == 200) {
                                   navigator.pop();
@@ -7646,6 +8252,7 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
   bool _hasPermission = false;
   bool _isLoading = false;
   String _errorMessage = '';
+  String _approvalStatus = '';
 
   @override
   void initState() {
@@ -7723,51 +8330,65 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = '';
-    });
+      setState(() {
+        _isLoading = true;
+        _errorMessage = '';
+        _approvalStatus = '';
+      });
 
-    try {
-      final image = await _cameraController!.takePicture();
-      final bytes = await image.readAsBytes();
-      final base64Image = base64Encode(bytes);
+      try {
+        final image = await _cameraController!.takePicture();
+        final bytes = await image.readAsBytes();
+        final base64Image = base64Encode(bytes);
 
-      await LocationHelper.getCurrentLocation();
-      double lat = LocationHelper.currentLat;
-      double lon = LocationHelper.currentLon;
+        await LocationHelper.getCurrentLocation();
+        double lat = LocationHelper.currentLat;
+        double lon = LocationHelper.currentLon;
 
-      final url = widget.isCheckOut
-          ? ApiConfig.checkoutScanUrl
-          : ApiConfig.checkinScanUrl;
+        final url = widget.isCheckOut
+            ? ApiConfig.checkoutScanUrl
+            : ApiConfig.checkinScanUrl;
 
-      final response = await http
-          .post(
-            Uri.parse(url),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'image': base64Image, 'lat': lat, 'lon': lon}),
-          )
-          .timeout(const Duration(seconds: 15));
+        final response = await ApiConfig.post(
+          url,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'image': base64Image, 'lat': lat, 'lon': lon}),
+          timeout: const Duration(seconds: 25),
+        );
 
-      final data = jsonDecode(response.body);
+        Map<String, dynamic> data = {};
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) {
+            data = decoded;
+          }
+        } catch (_) {}
 
-      if (response.statusCode == 200 && data['success'] == true) {
-        if (!mounted) return;
-        Navigator.of(context).pop(true);
-      } else {
-        setState(() {
-          _errorMessage = data['error'] ?? data['message'] ?? 'Action failed.';
-        });
-      }
+        if (response.statusCode == 200 && data['success'] == true) {
+          if (!mounted) return;
+          Navigator.of(context).pop(true);
+        } else {
+          setState(() {
+            _approvalStatus = (data['approval_status'] ?? '').toString();
+            _errorMessage =
+                (data['error'] ?? data['message'] ?? 'Action failed.')
+                    .toString();
+          });
+        }
     } on TimeoutException {
       setState(() {
         _errorMessage =
-            'Connection timed out. Please ensure backend server is running.';
+            'Connection timed out trying to reach ${ApiConfig.baseUrl}. Please ensure backend server is running.';
       });
     } on SocketException {
       setState(() {
         _errorMessage =
-            'Network error connecting to ${ApiConfig.baseUrl}. Make sure your server is running.';
+            'Network error connecting to ${ApiConfig.baseUrl}. Make sure your Django server is running.';
+      });
+    } on http.ClientException {
+      setState(() {
+        _errorMessage =
+            'Could not connect to ${ApiConfig.baseUrl}. Make sure your Django server is running.';
       });
     } catch (e) {
       setState(() {
@@ -7941,24 +8562,9 @@ class _AttendanceScannerScreenState extends State<AttendanceScannerScreen> {
 
                         if (_errorMessage.isNotEmpty) ...[
                           const SizedBox(height: 24),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFEF2F2),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              _errorMessage,
-                              style: const TextStyle(
-                                color: Color(0xFFEF4444),
-                                fontWeight: FontWeight.w600,
-                                fontSize: 14,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
+                          buildSignInErrorBanner(
+                            _errorMessage,
+                            approvalStatus: _approvalStatus,
                           ),
                         ],
 
@@ -8032,29 +8638,74 @@ class ApiSettingsDialog extends StatefulWidget {
 
 class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
   final TextEditingController _ipController = TextEditingController();
+  bool _isTesting = false;
+  bool? _isReachable;
+  String? _statusMessage;
 
   @override
   void initState() {
     super.initState();
     _ipController.text = ApiConfig.customHost ?? '';
+    _verifyCurrentEndpoint();
+  }
+
+  @override
+  void dispose() {
+    _ipController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verifyCurrentEndpoint() async {
+    setState(() {
+      _isTesting = true;
+      _statusMessage = 'Checking ${ApiConfig.baseUrl}...';
+    });
+    final ok = await ApiConfig.checkHealth(ApiConfig.baseUrl);
+    if (!mounted) return;
+    setState(() {
+      _isTesting = false;
+      _isReachable = ok;
+      _statusMessage = ok
+          ? 'Connected to ${ApiConfig.baseUrl}'
+          : 'Not reachable at ${ApiConfig.baseUrl}';
+    });
+  }
+
+  Future<void> _autoDetect() async {
+    setState(() {
+      _isTesting = true;
+      _isReachable = null;
+      _statusMessage = 'Scanning USB (127.0.0.1), Emulator, and local Wi-Fi...';
+    });
+    await ApiConfig.setCustomHostValue(_ipController.text.trim());
+    final found = await ApiConfig.autoDiscover(force: true);
+    if (!mounted) return;
+    setState(() {
+      _isTesting = false;
+      _isReachable = found != null;
+      if (found != null) {
+        _statusMessage = 'Found server at ${ApiConfig.baseUrl}';
+        if (_ipController.text.trim().isNotEmpty &&
+            ApiConfig.normalizeHost(_ipController.text.trim()) != found) {
+          _ipController.text = found;
+        }
+      } else {
+        _statusMessage =
+            'No server found. Start Django (0.0.0.0:8000) or verify Wi-Fi / USB.';
+      }
+    });
   }
 
   Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
     final newIp = _ipController.text.trim();
-    if (newIp.isNotEmpty) {
-      await prefs.setString('customHost', newIp);
-      ApiConfig.customHost = newIp;
-    } else {
-      await prefs.remove('customHost');
-      ApiConfig.customHost = null;
-    }
+    await ApiConfig.setCustomHostValue(newIp);
+    await ApiConfig.autoDiscover(force: true);
     if (mounted) {
       Navigator.of(context).pop();
       showModernSnackBar(
         context,
         title: 'SERVER UPDATED',
-        message: 'Server address saved. Please restart the app.',
+        message: 'Active server: ${ApiConfig.baseUrl}',
         type: SnackBarType.info,
         customIcon: Icons.dns_rounded,
         duration: const Duration(seconds: 3),
@@ -8094,17 +8745,69 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Enter your computer\'s local IP address (e.g. 192.168.1.5 or 172.23.110.7) or 10.0.2.2 for Android Emulator.',
+            'Leave empty to auto-detect USB, Emulator (10.0.2.2), or Wi-Fi/Hotspot server, or enter your PC\'s IP (e.g. 192.168.43.69).',
             style: TextStyle(color: textSecondary, fontSize: 13.5),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          if (_statusMessage != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: _isReachable == true
+                    ? const Color(0xFF10B981).withValues(alpha: 0.12)
+                    : (_isReachable == false
+                          ? const Color(0xFFEF4444).withValues(alpha: 0.12)
+                          : inputFill),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _isReachable == true
+                      ? const Color(0xFF10B981).withValues(alpha: 0.4)
+                      : (_isReachable == false
+                            ? const Color(0xFFEF4444).withValues(alpha: 0.4)
+                            : borderColor),
+                ),
+              ),
+              child: Row(
+                children: [
+                  if (_isTesting)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(
+                      _isReachable == true
+                          ? Icons.check_circle_rounded
+                          : Icons.error_outline_rounded,
+                      size: 16,
+                      color: _isReachable == true
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFFEF4444),
+                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _statusMessage!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           TextField(
             controller: _ipController,
             style: TextStyle(color: textPrimary, fontWeight: FontWeight.w600),
             decoration: InputDecoration(
-              labelText: 'Server IP',
+              labelText: 'Server IP / Host',
               labelStyle: TextStyle(color: textSecondary),
-              hintText: 'Leave empty for default',
+              hintText: 'Leave empty for auto-detect',
               hintStyle: TextStyle(color: textSecondary.withOpacity(0.7)),
               filled: true,
               fillColor: inputFill,
@@ -8122,6 +8825,18 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _isTesting ? null : _autoDetect,
+              icon: const Icon(Icons.radar_rounded, size: 17),
+              label: const Text(
+                'Auto-Detect Server',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
         ],
       ),
       actions: [
@@ -8133,7 +8848,7 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
           ),
         ),
         ElevatedButton(
-          onPressed: _save,
+          onPressed: _isTesting ? null : _save,
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF0066FF),
             foregroundColor: Colors.white,
@@ -8141,7 +8856,7 @@ class _ApiSettingsDialogState extends State<ApiSettingsDialog> {
               borderRadius: BorderRadius.circular(12),
             ),
           ),
-          child: const Text('Save', style: TextStyle(fontWeight: FontWeight.w800)),
+          child: const Text('Save & Connect', style: TextStyle(fontWeight: FontWeight.w800)),
         ),
       ],
     );
